@@ -1059,6 +1059,55 @@ class RotacionFinDeSemanaSupervisoresTests(TestCase):
                 franja = Franja.objects.get(pk=turno.franja_id)
                 self.assertEqual(datos_empleados[supervisor.id]['franja'], franja.nombre)
 
+    def test_supervisores_sin_franja_conservan_la_ultima_franja_al_generar(self):
+        semana_anterior = self.lunes - timedelta(days=7)
+        franjas_anteriores = {}
+        for supervisor in self.supervisores:
+            franja = Franja.objects.get(pk=supervisor.franja_id)
+            franjas_anteriores[supervisor.id] = franja.id
+            supervisor.franja = None
+            supervisor.save(update_fields=['franja'])
+            Turno.objects.create(
+                empleado=supervisor,
+                franja=franja,
+                fecha=semana_anterior,
+                inicio=franja.hora_inicio,
+                fin=franja.hora_fin(),
+            )
+
+        generar_semana(self.lunes)
+
+        for supervisor in self.supervisores:
+            turnos = list(Turno.objects.filter(
+                empleado=supervisor,
+                fecha__range=(self.lunes, self.lunes + timedelta(days=6)),
+            ))
+            self.assertEqual(len(turnos), 7)
+            self.assertEqual(
+                {turno.franja_id for turno in turnos},
+                {franjas_anteriores[supervisor.id]},
+            )
+
+    def test_supervisores_sin_historial_reciben_turnos_en_franjas_equilibradas(self):
+        Empleado.objects.filter(pk__in=[
+            supervisor.id for supervisor in self.supervisores
+        ]).update(franja=None)
+
+        generar_semana(self.lunes)
+
+        franjas_asignadas = []
+        for supervisor in self.supervisores:
+            turnos = list(Turno.objects.filter(
+                empleado=supervisor,
+                fecha__range=(self.lunes, self.lunes + timedelta(days=6)),
+            ))
+            self.assertEqual(len(turnos), 7)
+            self.assertEqual(len({turno.franja_id for turno in turnos}), 1)
+            franjas_asignadas.append(turnos[0].franja_id)
+        self.assertEqual(set(franjas_asignadas), {
+            franja.id for franja in self.franjas
+        })
+
     def test_turno_de_sabado_siempre_es_presencial_de_seis_a_dieciocho(self):
         generar_semana(self.lunes)
         asignaciones_fin_de_semana, _ = _asignaciones_fin_de_semana(self.lunes)
@@ -1399,6 +1448,56 @@ class RotacionTecnicosSinFranjaTests(TestCase):
             fecha__range=(self.lunes, self.lunes + timedelta(days=6)),
             inicio='23:00',
         ).exists())
+
+    def test_tecnicos_noche_rotan_sin_repetirse_y_de_forma_equilibrada(self):
+        conteo_noches = {tecnico.id: 0 for tecnico in self.tecnicos}
+        equipo_anterior = set()
+        orden_tecnicos = [tecnico.id for tecnico in self.tecnicos]
+        primer_lunes = date(2026, 1, 26)
+
+        for numero_semana in range(len(self.tecnicos)):
+            lunes = primer_lunes + timedelta(days=7 * numero_semana)
+            AsignacionSemanal.objects.bulk_create([
+                AsignacionSemanal(
+                    lunes=lunes,
+                    franja_id=franja_id,
+                    cantidad=cantidad,
+                )
+                for franja_id, cantidad in (
+                    (self.manana.id, 2),
+                    (self.tarde.id, 1),
+                    (self.noche.id, 2),
+                    (self.madrugada.id, 2),
+                )
+            ])
+            generar_semana(lunes)
+            equipo_actual = set(Turno.objects.filter(
+                franja=self.noche,
+                fecha=lunes,
+                descanso=False,
+                novedad='',
+                inicio__isnull=False,
+            ).values_list('empleado_id', flat=True))
+
+            self.assertEqual(len(equipo_actual), 2)
+            inicio_ciclo = (numero_semana * 2) % len(orden_tecnicos)
+            equipo_esperado = {
+                orden_tecnicos[(inicio_ciclo + indice) % len(orden_tecnicos)]
+                for indice in range(2)
+            }
+            self.assertEqual(
+                equipo_actual,
+                equipo_esperado,
+                f"Rotación inesperada en semana {numero_semana}: "
+                f"esperado {equipo_esperado}, obtenido {equipo_actual}.",
+            )
+            if len(orden_tecnicos) >= 4:
+                self.assertFalse(equipo_actual & equipo_anterior)
+            for empleado_id in equipo_actual:
+                conteo_noches[empleado_id] += 1
+            equipo_anterior = equipo_actual
+
+        self.assertEqual(set(conteo_noches.values()), {2})
 
     def test_novedad_se_conserva_en_la_franja_semanal_asignada(self):
         fecha_vacaciones = self.lunes + timedelta(days=2)

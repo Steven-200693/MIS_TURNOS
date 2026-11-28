@@ -522,6 +522,52 @@ def _asignaciones_fin_de_semana(lunes):
     }, 4
 
 
+def _franjas_supervisores_sin_franja(lunes):
+    """Conserva la franja histórica de supervisores cuyo campo está vacío."""
+    supervisores = list(
+        Empleado.objects.filter(
+            activo=True,
+            rol__nombre__iexact='Supervisor',
+            franja__isnull=True,
+        ).order_by('id')
+    )
+    franjas = list(
+        Franja.objects.filter(rol__nombre__iexact='Supervisor')
+        .order_by('hora_inicio', 'id')
+    )
+    asignaciones = {}
+    conteos = {franja.id: 0 for franja in franjas}
+    inicio_semana_siguiente = lunes + timedelta(days=7)
+
+    for empleado in supervisores:
+        franja_id = Turno.objects.filter(
+            empleado=empleado,
+            fecha__range=(lunes, inicio_semana_siguiente - timedelta(days=1)),
+            franja__rol__nombre__iexact='Supervisor',
+            descanso=False,
+            novedad='',
+        ).order_by('-manual', 'fecha').values_list('franja_id', flat=True).first()
+        if franja_id is None:
+            franja_id = Turno.objects.filter(
+                empleado=empleado,
+                fecha__lt=lunes,
+                franja__rol__nombre__iexact='Supervisor',
+                descanso=False,
+                novedad='',
+            ).order_by('-fecha').values_list('franja_id', flat=True).first()
+        if franja_id not in conteos:
+            if not franjas:
+                continue
+            franja_id = min(
+                franjas,
+                key=lambda franja: (conteos[franja.id], franja.hora_inicio, franja.id),
+            ).id
+        asignaciones[empleado.id] = franja_id
+        conteos[franja_id] += 1
+
+    return asignaciones
+
+
 def distribucion_tecnicos_semana(lunes):
     """Devuelve franjas, técnicos sin franja, cupos y estado de la configuración."""
     franjas = list(
@@ -594,17 +640,65 @@ def _asignaciones_tecnicos_sin_franja(lunes):
     semana_ancla = date(2000, 1, 3)
     numero_semana = (lunes - semana_ancla).days // 7
     asignaciones = {franja.id: set() for franja in franjas}
+
+    franja_noche = next(
+        (franja for franja in franjas if franja.hora_inicio == time(16)),
+        None,
+    )
+    tecnicos_noche = []
+    if franja_noche and cupos[franja_noche.id]:
+        ids_tecnicos = [empleado.id for empleado in empleados]
+        asignaciones_previas = {}
+        for empleado_id, fecha_turno in Turno.objects.filter(
+            franja=franja_noche,
+            empleado_id__in=ids_tecnicos,
+            fecha__lt=lunes,
+        ).values_list('empleado_id', 'fecha').distinct():
+            lunes_asignacion = fecha_turno - timedelta(
+                days=fecha_turno.weekday()
+            )
+            asignaciones_previas.setdefault(lunes_asignacion, set()).add(
+                empleado_id
+            )
+        posiciones_rotadas = (
+            sum(len(empleados_semana) for empleados_semana in asignaciones_previas.values())
+            % len(empleados)
+        )
+        orden_rotado = (
+            empleados[posiciones_rotadas:]
+            + empleados[:posiciones_rotadas]
+        )
+        cantidad_noche = cupos[franja_noche.id]
+        tecnicos_noche = orden_rotado[:cantidad_noche]
+        asignaciones[franja_noche.id] = {
+            empleado.id for empleado in tecnicos_noche
+        }
+
+    ids_tecnicos_noche = {empleado.id for empleado in tecnicos_noche}
+    empleados_restantes = [
+        empleado for empleado in empleados
+        if empleado.id not in ids_tecnicos_noche
+    ]
     cupos_por_franja = [
         franja.id
         for franja in franjas
+        if not franja_noche or franja.id != franja_noche.id
         for _ in range(cupos[franja.id])
     ]
-    desplazamiento = numero_semana % len(cupos_por_franja)
-    cupos_rotados = (
-        cupos_por_franja[desplazamiento:] + cupos_por_franja[:desplazamiento]
-    )
-    for empleado, franja_id in zip(empleados, cupos_rotados):
-        asignaciones[franja_id].add(empleado.id)
+    if not franja_noche or not cupos[franja_noche.id]:
+        cupos_por_franja = [
+            franja.id
+            for franja in franjas
+            for _ in range(cupos[franja.id])
+        ]
+    if cupos_por_franja:
+        desplazamiento = numero_semana % len(cupos_por_franja)
+        cupos_rotados = (
+            cupos_por_franja[desplazamiento:]
+            + cupos_por_franja[:desplazamiento]
+        )
+        for empleado, franja_id in zip(empleados_restantes, cupos_rotados):
+            asignaciones[franja_id].add(empleado.id)
 
     return asignaciones, {empleado.rol_id for empleado in empleados}, False
 
@@ -626,6 +720,7 @@ def generar_semana(fecha, descartar_manuales=False):
     descansos_por_rol = {}
     bloqueos = _novedades_de_semana(dias)
     asignaciones_fin_de_semana, total_supervisores = _asignaciones_fin_de_semana(lunes)
+    franjas_supervisores = _franjas_supervisores_sin_franja(lunes)
     asignaciones_tecnicos, roles_tecnicos_sin_franja, franjas_tecnicas_faltantes = (
         _asignaciones_tecnicos_sin_franja(lunes)
     )
@@ -671,6 +766,15 @@ def generar_semana(fecha, descartar_manuales=False):
         if franja.rol_id in roles_tecnicos_sin_franja:
             seleccion_empleados = Q(franja=franja) | Q(
                 pk__in=asignaciones_tecnicos.get(franja.id, set())
+            )
+        elif franja.rol.nombre.casefold() == 'supervisor':
+            supervisores_para_franja = {
+                empleado_id
+                for empleado_id, franja_id in franjas_supervisores.items()
+                if franja_id == franja.id
+            }
+            seleccion_empleados = Q(franja=franja) | Q(
+                pk__in=supervisores_para_franja
             )
         else:
             seleccion_empleados = Q(franja=franja) | Q(
