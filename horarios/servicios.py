@@ -1410,17 +1410,18 @@ def convertir_descanso_en_trabajo(empleado, fecha):
     if franja is None:
         raise CambioInvalido(f"{empleado.nombre} no tiene franja asignada.")
 
-    es_guardia_festiva = (
-        _es_supervisor(empleado) and fecha in FESTIVOS_COLOMBIA_2026
-    )
-    inicio = time(6) if es_guardia_festiva else franja.hora_inicio
-    duracion = 12 if es_guardia_festiva else franja.rol.horas_por_dia
+    es_supervisor = _es_supervisor(empleado)
+    es_domingo_supervisor = es_supervisor and fecha.weekday() == 6
+    es_guardia_festiva = es_supervisor and fecha in FESTIVOS_COLOMBIA_2026
+    usa_jornada_domingo = es_domingo_supervisor or es_guardia_festiva
+    inicio = time(6) if usa_jornada_domingo else franja.hora_inicio
+    duracion = 12 if usa_jornada_domingo else franja.rol.horas_por_dia
     turno.descanso = False
     turno.inicio = inicio
     turno.fin = (
         datetime.combine(fecha, inicio) + timedelta(hours=duracion)
     ).time()
-    turno.remoto = es_guardia_festiva
+    turno.remoto = usa_jornada_domingo
     turno.manual = True
     turno.trabajar_sin_descanso_semanal = True
     turno.save(update_fields=[
@@ -1451,7 +1452,10 @@ def cambiar_horario(empleado, fecha, inicio):
             "Solo se puede cambiar la hora de un turno de trabajo."
         )
 
-    if _es_supervisor(empleado) and fecha in FESTIVOS_COLOMBIA_2026:
+    es_supervisor = _es_supervisor(empleado)
+    if es_supervisor and (
+        fecha in FESTIVOS_COLOMBIA_2026 or fecha.weekday() == 6
+    ):
         turno.inicio = time(6)
         turno.fin = time(18)
         turno.remoto = True
