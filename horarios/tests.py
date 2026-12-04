@@ -676,6 +676,78 @@ class RotacionFinDeSemanaSupervisoresTests(TestCase):
             1,
         )
 
+    def test_admin_convierte_descanso_de_supervisor_en_turno_de_fin_de_semana_de_12_horas(self):
+        admin = User.objects.create_user(
+            username='admin-descanso-supervisor',
+            password='password',
+            is_staff=True,
+        )
+        self.client.force_login(admin)
+        generar_semana(self.lunes)
+
+        for offset, remoto in ((5, False), (6, True)):
+            fecha = self.lunes + timedelta(days=offset)
+            supervisor = next(
+                persona for persona in self.supervisores
+                if Turno.objects.get(empleado=persona, fecha=fecha).descanso
+            )
+            respuesta = self.client.post(
+                '/api/supervisores/descanso/trabajar/',
+                data={'empleado_id': supervisor.id, 'fecha': fecha.isoformat()},
+                content_type='application/json',
+            )
+
+            self.assertEqual(respuesta.status_code, 200, respuesta.content)
+            turno = Turno.objects.get(empleado=supervisor, fecha=fecha)
+            self.assertFalse(turno.descanso)
+            self.assertEqual(turno.inicio, time(6))
+            self.assertEqual(turno.fin, time(18))
+            self.assertEqual(turno.remoto, remoto)
+            self.assertTrue(turno.manual)
+            self.assertTrue(turno.trabajar_sin_descanso_semanal)
+
+            generar_semana(self.lunes)
+            turno.refresh_from_db()
+            self.assertFalse(turno.descanso)
+            self.assertEqual(turno.inicio, time(6))
+            self.assertEqual(turno.fin, time(18))
+            self.assertEqual(turno.remoto, remoto)
+
+    def test_endpoint_especifico_rechaza_personas_que_no_son_supervisor(self):
+        admin = User.objects.create_user(
+            username='admin-descanso-solo-supervisor',
+            password='password',
+            is_staff=True,
+        )
+        tecnico_rol = Rol.objects.create(nombre='Técnico', horas_por_dia=7)
+        tecnico_franja = Franja.objects.create(
+            rol=tecnico_rol, nombre='Técnico', hora_inicio='06:00'
+        )
+        tecnico = Empleado.objects.create(
+            nombre='Técnico de prueba', rol=tecnico_rol, franja=tecnico_franja
+        )
+        self.client.force_login(admin)
+        generar_semana(self.lunes)
+        descanso = Turno.objects.get(
+            empleado=tecnico, fecha__range=(
+                self.lunes, self.lunes + timedelta(days=6)
+            ), descanso=True,
+        )
+
+        respuesta = self.client.post(
+            '/api/supervisores/descanso/trabajar/',
+            data={
+                'empleado_id': tecnico.id,
+                'fecha': descanso.fecha.isoformat(),
+            },
+            content_type='application/json',
+        )
+
+        self.assertEqual(respuesta.status_code, 400)
+        self.assertIn('solo está disponible para supervisores', respuesta.json()['error'])
+        descanso.refresh_from_db()
+        self.assertTrue(descanso.descanso)
+
     def test_rotacion_de_festivos_cambia_supervisor_y_manual_asigna_ds(self):
         festivo_uno = date(2026, 11, 2)
         festivo_dos = date(2026, 11, 16)
@@ -1688,6 +1760,103 @@ class RotacionTecnicosSinFranjaTests(TestCase):
                 lunes=self.lunes, franja=self.noche, cantidad=0
             ).exists()
         )
+
+class EdicionTextoPersonalizadoTurnosTests(TestCase):
+    def setUp(self):
+        self.rol = Rol.objects.create(nombre='Técnico', horas_por_dia=7)
+        self.franja = Franja.objects.create(
+            rol=self.rol, nombre='Mañana', hora_inicio='06:00'
+        )
+        self.empleado = Empleado.objects.create(
+            nombre='Técnico con texto', rol=self.rol, franja=self.franja
+        )
+        self.lunes = date(2026, 10, 19)
+        self.admin = User.objects.create_user(
+            username='admin-texto-turno', password='password', is_staff=True
+        )
+        self.client.force_login(self.admin)
+        generar_semana(self.lunes)
+
+    def test_admin_edita_texto_sin_alterar_turno_y_se_conserva_al_regenerar(self):
+        fecha = self.lunes
+        turno = Turno.objects.get(empleado=self.empleado, fecha=fecha)
+        estado_original = (turno.descanso, turno.inicio, turno.fin, turno.manual)
+
+        respuesta = self.client.post(
+            '/api/turnos/texto/',
+            data={
+                'empleado_id': self.empleado.id,
+                'fecha': fecha.isoformat(),
+                'texto': 'Despedida',
+            },
+            content_type='application/json',
+        )
+
+        self.assertEqual(respuesta.status_code, 200, respuesta.content)
+        self.assertEqual(respuesta.json()['texto'], 'Despedida')
+        turno.refresh_from_db()
+        self.assertEqual(
+            (turno.descanso, turno.inicio, turno.fin, turno.manual),
+            estado_original,
+        )
+        self.assertEqual(turno.texto_personalizado, 'Despedida')
+
+        generar_semana(self.lunes)
+        turno.refresh_from_db()
+        self.assertEqual(turno.texto_personalizado, 'Despedida')
+
+        semana = self.client.get('/api/semana/', {'fecha': fecha.isoformat()})
+        turno_api = semana.json()['empleados'][0]['turnos'][fecha.isoformat()]
+        self.assertEqual(turno_api['texto_personalizado'], 'Despedida')
+
+        exportacion = self.client.get(
+            '/api/semana/exportar-excel/', {'fecha': fecha.isoformat()}
+        )
+        self.assertEqual(exportacion.status_code, 200)
+        libro = load_workbook(BytesIO(exportacion.content))
+        fila = next(
+            numero for numero in range(4, libro.active.max_row + 1)
+            if libro.active.cell(numero, 2).value == self.empleado.nombre
+        )
+        self.assertEqual(libro.active.cell(fila, 4).value, 'Despedida')
+
+    def test_rechaza_texto_demasiado_largo_y_limpia_texto_con_la_semana(self):
+        fecha = self.lunes
+        turno = Turno.objects.get(empleado=self.empleado, fecha=fecha)
+        turno.texto_personalizado = 'Etiqueta existente'
+        turno.save(update_fields=['texto_personalizado'])
+
+        respuesta = self.client.post(
+            '/api/turnos/texto/',
+            data={
+                'empleado_id': self.empleado.id,
+                'fecha': fecha.isoformat(),
+                'texto': 'x' * 101,
+            },
+            content_type='application/json',
+        )
+        self.assertEqual(respuesta.status_code, 400)
+        turno.refresh_from_db()
+        self.assertEqual(turno.texto_personalizado, 'Etiqueta existente')
+
+        limpieza = self.client.post('/api/limpiar/', {'fecha': fecha.isoformat()})
+        self.assertEqual(limpieza.status_code, 200)
+        turno.refresh_from_db()
+        self.assertEqual(turno.texto_personalizado, '')
+
+    def test_requiere_administrador_para_editar_texto(self):
+        self.client.logout()
+        respuesta = self.client.post(
+            '/api/turnos/texto/',
+            data={
+                'empleado_id': self.empleado.id,
+                'fecha': self.lunes.isoformat(),
+                'texto': 'Despedida',
+            },
+            content_type='application/json',
+        )
+        self.assertEqual(respuesta.status_code, 403)
+
 
 class EdicionHorarioManualTests(TestCase):
     def setUp(self):

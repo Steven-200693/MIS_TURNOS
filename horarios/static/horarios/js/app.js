@@ -116,7 +116,12 @@ function diaDescanso(emp) {
 
 function turnoGenerado(turno) {
   return Boolean(
-    turno && (turno.descanso || turno.novedad || (turno.inicio && turno.fin))
+    turno && (
+      turno.descanso
+      || turno.novedad
+      || turno.texto_personalizado
+      || (turno.inicio && turno.fin)
+    )
   );
 }
 
@@ -150,6 +155,7 @@ function empleadosDelHorario() {
 
 function textoTurno(turno) {
   if (!turno) return '';
+  if (turno.texto_personalizado) return turno.texto_personalizado;
   if (turno.novedad) return NOVEDADES[turno.novedad]?.texto || turno.novedad;
   if (turno.descanso) return 'Descanso';
   if (!turno.inicio || !turno.fin) return '';
@@ -727,7 +733,7 @@ function celdaTurno(turno, esHoy, emp, dia) {
   if (festivo) clases += ' bg-amber-50';
   if (esHoy) clases += ' ring-2 ring-inset ring-indigo-400';
   const tieneHorario = turno && turno.inicio && turno.fin;
-  const editable = ES_ADMIN && turno && !turno.novedad && (turno.descanso || tieneHorario);
+  const editable = ES_ADMIN;
   if (editable) clases += ' cursor-pointer';
   const td = el('td', clases);
   if (tieneHorario && !turno.novedad && !turno.descanso) {
@@ -745,7 +751,16 @@ function celdaTurno(turno, esHoy, emp, dia) {
     if (festivo) td.classList.add('border-t-2', 'border-t-amber-500');
   }
 
-  if (!turno) {
+  if (turno?.texto_personalizado) {
+    const clasesTexto = turno.novedad
+      ? (NOVEDADES[turno.novedad]?.clases || 'bg-slate-200 text-slate-800')
+      : 'bg-white text-slate-800';
+    td.appendChild(el(
+      'span',
+      `inline-block max-w-full whitespace-normal break-words rounded px-2 py-1 text-xs font-semibold ${clasesTexto}`,
+      turno.texto_personalizado,
+    ));
+  } else if (!turno) {
     td.appendChild(el('span', 'text-slate-300', '—'));
   } else if (turno.novedad) {
     const info = NOVEDADES[turno.novedad] || { texto: turno.novedad, clases: 'bg-slate-200 text-slate-800' };
@@ -1043,6 +1058,8 @@ $btnLimpiar.addEventListener('click', async () => {
 const $dlg = document.getElementById('dlg-turno');
 const $dtTitulo = document.getElementById('dt-titulo');
 const $dtSub = document.getElementById('dt-sub');
+const $dtTexto = document.getElementById('dt-texto');
+const $dtTextoGuardar = document.getElementById('dt-texto-guardar');
 const $dtMover = document.getElementById('dt-mover');
 const $dtMoverTexto = document.getElementById('dt-mover-texto');
 const $dtMoverDestinoLabel = document.getElementById('dt-mover-destino-label');
@@ -1071,7 +1088,7 @@ let contexto = null;     // { emp, dia } de la casilla tocada
 let reintentar = null;   // función que repite el cambio con forzar = true
 
 function abrirEdicion(emp, dia) {
-  const turno = emp.turnos[dia];
+  const turno = emp.turnos[dia] || {};
   const actual = diaDescanso(emp);
   contexto = { emp, dia };
   reintentar = null;
@@ -1082,9 +1099,10 @@ function abrirEdicion(emp, dia) {
   $dtTitulo.textContent = emp.nombre;
   $dtSub.textContent =
     `${emp.rol} · ${emp.franja || 'Sin franja'} · ${nombreDia(dia)} ${f.getDate()} ${MESES[f.getMonth()]}`;
+  $dtTexto.value = turno.texto_personalizado || '';
 
   // Opción 1: mover el descanso a este día (solo si hoy trabaja)
-  const esSupervisor = emp.rol.toLowerCase() === 'supervisor';
+  const esSupervisor = normalizarRol(emp.rol) === 'supervisor';
   const puedeCambiarFranja = ['tecnico', 'supervisor']
     .includes(normalizarRol(emp.rol));
   const indiceDia = datosSemana.dias.indexOf(dia);
@@ -1112,7 +1130,7 @@ function abrirEdicion(emp, dia) {
     && !turno.descanso
     && (!turno.novedad || turno.novedad === 'PERMISO');
   const puedeConvertirDescanso =
-    !usaIntercambioFinSemana
+    (!usaIntercambioFinSemana || esSupervisor)
     && Boolean(turno.descanso)
     && !turno.novedad;
   $dtMover.classList.toggle(
@@ -1292,7 +1310,10 @@ $dtAgregarDescansoBtn.addEventListener('click', () => {
 });
 
 $dtDescansoTrabajarBtn.addEventListener('click', () => {
-  ejecutarCambio('/api/turnos/descanso/trabajar/', {
+  const url = normalizarRol(contexto.emp.rol) === 'supervisor'
+    ? '/api/supervisores/descanso/trabajar/'
+    : '/api/turnos/descanso/trabajar/';
+  ejecutarCambio(url, {
     empleado_id: contexto.emp.id,
     fecha: contexto.dia,
   });
@@ -1332,6 +1353,34 @@ $dtHorarioBtn.addEventListener('click', () => {
     fecha: contexto.dia,
     inicio: $dtInicio.value,
   });
+});
+
+$dtTextoGuardar.addEventListener('click', async () => {
+  $dtTextoGuardar.disabled = true;
+  $dtError.textContent = '';
+  try {
+    const respuesta = await enviarJSON('/api/turnos/texto/', {
+      empleado_id: contexto.emp.id,
+      fecha: contexto.dia,
+      texto: $dtTexto.value,
+    });
+    if (!respuesta.ok) {
+      throw new Error(
+        respuesta.datos.error || `El servidor respondió ${respuesta.estado}`,
+      );
+    }
+    $dlg.close();
+    await cargar();
+    mostrarOk(
+      respuesta.datos.texto
+        ? 'Texto de la casilla actualizado.'
+        : 'Texto personalizado eliminado.',
+    );
+  } catch (error) {
+    $dtError.textContent = error.message;
+  } finally {
+    $dtTextoGuardar.disabled = false;
+  }
 });
 
 $dtForzarBtn.addEventListener('click', () => { if (reintentar) reintentar(); });

@@ -1410,17 +1410,29 @@ def convertir_descanso_en_trabajo(empleado, fecha):
     if franja is None:
         raise CambioInvalido(f"{empleado.nombre} no tiene franja asignada.")
 
-    es_guardia_festiva = (
-        _es_supervisor(empleado) and fecha in FESTIVOS_COLOMBIA_2026
+    es_supervisor = _es_supervisor(empleado)
+    es_guardia_festiva = es_supervisor and fecha in FESTIVOS_COLOMBIA_2026
+    es_turno_fin_de_semana_supervisor = (
+        es_supervisor and fecha.weekday() in (5, 6)
     )
-    inicio = time(6) if es_guardia_festiva else franja.hora_inicio
-    duracion = 12 if es_guardia_festiva else franja.rol.horas_por_dia
+    inicio = (
+        time(6)
+        if es_guardia_festiva or es_turno_fin_de_semana_supervisor
+        else franja.hora_inicio
+    )
+    duracion = (
+        12
+        if es_guardia_festiva or es_turno_fin_de_semana_supervisor
+        else franja.rol.horas_por_dia
+    )
     turno.descanso = False
     turno.inicio = inicio
     turno.fin = (
         datetime.combine(fecha, inicio) + timedelta(hours=duracion)
     ).time()
-    turno.remoto = es_guardia_festiva
+    turno.remoto = es_guardia_festiva or (
+        es_turno_fin_de_semana_supervisor and fecha.weekday() == 6
+    )
     turno.manual = True
     turno.trabajar_sin_descanso_semanal = True
     turno.save(update_fields=[

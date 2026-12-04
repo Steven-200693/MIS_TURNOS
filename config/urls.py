@@ -67,6 +67,11 @@ urlpatterns = [
         views.api_turno_descanso_trabajar,
         name='api_turno_descanso_trabajar',
     ),
+    path(
+        'api/supervisores/descanso/trabajar/',
+        views.api_supervisor_descanso_trabajar,
+        name='api_supervisor_descanso_trabajar',
+    ),
     path('api/turnos/intercambiar/', views.api_turno_intercambiar, name='api_turno_intercambiar'),
     path(
         'api/supervisores/fin-de-semana/intercambiar/',
@@ -74,6 +79,7 @@ urlpatterns = [
         name='api_supervisor_fin_de_semana_intercambiar',
     ),
     path('api/turnos/horario/', views.api_turno_horario, name='api_turno_horario'),
+    path('api/turnos/texto/', views.api_turno_texto, name='api_turno_texto'),
     path(
         'api/empleados/franja/',
         views.api_franja_semanal,

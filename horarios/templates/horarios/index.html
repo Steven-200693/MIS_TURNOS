@@ -98,7 +98,7 @@
 
     <!-- Ayuda según el tipo de usuario -->
     {% if es_admin %}
-      <p class="text-sm text-slate-600 mb-3">Haz clic en una casilla para mover un descanso o intercambiarlo con un compañero.</p>
+      <p class="text-sm text-slate-600 mb-3">Haz clic en cualquier casilla para editar el texto visible. También puedes mover o convertir descansos; en supervisores, convertir descansos de fin de semana en turnos manuales de 12 horas.</p>
     {% else %}
       <p class="text-sm bg-sky-100 text-sky-800 rounded px-3 py-2 mb-3">
         Estás en modo lectura. Para editar o generar turnos,
@@ -169,6 +169,22 @@
     <div class="p-5">
       <h2 id="dt-titulo" class="text-lg font-bold"></h2>
       <p id="dt-sub" class="text-sm text-slate-500 mb-4"></p>
+
+      <div class="mb-4 p-3 rounded bg-slate-50">
+        <label for="dt-texto" class="block text-sm font-medium mb-1">
+          Texto visible de la casilla
+        </label>
+        <input id="dt-texto" type="text" maxlength="100"
+               class="w-full border border-slate-300 rounded px-3 py-2 bg-white mb-2"
+               placeholder="Ej. Despedida">
+        <button id="dt-texto-guardar" type="button"
+                class="px-3 py-2 bg-indigo-600 text-white rounded hover:bg-indigo-700 text-sm">
+          Guardar texto
+        </button>
+        <p class="text-xs text-slate-500 mt-1">
+          Déjalo vacío para volver al texto automático. No cambia el turno asignado.
+        </p>
+      </div>
 
       <div id="dt-mover" class="mb-4 p-3 rounded bg-slate-50">
         <p id="dt-mover-texto" class="text-sm mb-2"></p>
@@ -258,7 +274,7 @@
     </div>
   </dialog>
 
-  <script src="{% static 'horarios/js/app.js' %}?v=20261120-franja-semanal"></script>
+  <script src="{% static 'horarios/js/app.js' %}?v=20261204-texto-personalizado"></script>
 </body>
 </html>
 

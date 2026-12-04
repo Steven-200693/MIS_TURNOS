@@ -79,6 +79,7 @@ class Turno(models.Model):
     remoto = models.BooleanField(default=False)
     manual = models.BooleanField(default=False)   # ← NUEVA
     novedad = models.CharField(max_length=15, blank=True, default='')   # ← NUEVA
+    texto_personalizado = models.CharField(max_length=100, blank=True, default='')
     trabajar_sin_descanso_semanal = models.BooleanField(default=False)
 
     class Meta:

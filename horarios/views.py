@@ -48,6 +48,10 @@ def _es_tecnico(rol):
     return bool(rol and rol.nombre.casefold().replace('é', 'e') == 'tecnico')
 
 
+def _es_supervisor(empleado):
+    return bool(empleado and empleado.rol.nombre.strip().casefold() == 'supervisor')
+
+
 # ===============================================================
 # PARTE 1: Página principal y datos de la semana
 # ===============================================================
@@ -93,6 +97,7 @@ def api_semana(request):
             'remoto': t.remoto,
             'manual': t.manual,          # ← la línea nueva de la Etapa 7
             'novedad': t.novedad,        # ← la línea nueva de la Etapa 7
+            'texto_personalizado': t.texto_personalizado,
         }
 
     empleados = []
@@ -516,6 +521,25 @@ def api_exportar_semana_excel(request):
             if turno is None:
                 fila.append('')
                 celdas_turno.append((None, None))
+            elif turno.texto_personalizado:
+                fila.append(turno.texto_personalizado)
+                if turno.novedad:
+                    color = colores_novedad.get(turno.novedad, 'E2E8F0')
+                    es_turno = False
+                elif turno.descanso:
+                    color, es_turno = 'FFFFFF', False
+                elif turno.inicio and turno.fin:
+                    hora_inicio = turno.inicio.strftime('%H:%M')
+                    color = colores_franja.get(hora_inicio, 'F1F5F9')
+                    if empleado.rol.nombre.strip().casefold() == 'supervisor':
+                        if hora_inicio == '09:00':
+                            color = 'FCA5A5'
+                        elif hora_inicio == '12:00':
+                            color = 'BBF7D0'
+                    es_turno = True
+                else:
+                    color, es_turno = None, False
+                celdas_turno.append((color, es_turno))
             elif turno.novedad:
                 fila.append(nombre_novedad.get(turno.novedad, turno.novedad))
                 celdas_turno.append((colores_novedad.get(turno.novedad, 'E2E8F0'), False))
@@ -1128,6 +1152,7 @@ def api_limpiar_semana(request):
         fin=None,
         manual=False,
         novedad='',
+        texto_personalizado='',
     )
     return JsonResponse({'ok': True, 'limpiados': limpiados})
 
@@ -1216,6 +1241,24 @@ def api_turno_descanso_trabajar(request):
 
 @require_POST
 @solo_staff
+def api_supervisor_descanso_trabajar(request):
+    datos = _leer_json(request) or {}
+    empleado = _buscar_empleado(datos.get('empleado_id'))
+    fecha = _fecha_estricta(datos.get('fecha'))
+    if empleado is None or fecha is None:
+        return JsonResponse({'error': 'Faltan datos: supervisor o fecha.'}, status=400)
+    if not _es_supervisor(empleado):
+        return JsonResponse(
+            {'error': 'Esta acción solo está disponible para supervisores.'},
+            status=400,
+        )
+    return _respuesta_cambio(
+        lambda: convertir_descanso_en_trabajo(empleado, fecha)
+    )
+
+
+@require_POST
+@solo_staff
 def api_turno_intercambiar(request):
     datos = _leer_json(request) or {}
     a = _buscar_empleado(datos.get('empleado_id'))
@@ -1263,6 +1306,35 @@ def api_turno_horario(request):
     return _respuesta_cambio(
         lambda: cambiar_horario(empleado, fecha, inicio)
     )
+
+
+@require_POST
+@solo_staff
+def api_turno_texto(request):
+    datos = _leer_json(request)
+    if datos is None:
+        return JsonResponse({'error': 'Los datos enviados no son válidos.'}, status=400)
+
+    empleado = _buscar_empleado(datos.get('empleado_id'))
+    fecha = _fecha_estricta(datos.get('fecha'))
+    texto = datos.get('texto')
+    if empleado is None or fecha is None or not isinstance(texto, str):
+        return JsonResponse(
+            {'error': 'Faltan datos: empleado, fecha o texto.'}, status=400
+        )
+    texto = texto.strip()
+    if len(texto) > 100:
+        return JsonResponse(
+            {'error': 'El texto no puede superar los 100 caracteres.'},
+            status=400,
+        )
+
+    Turno.objects.update_or_create(
+        empleado=empleado,
+        fecha=fecha,
+        defaults={'texto_personalizado': texto},
+    )
+    return JsonResponse({'ok': True, 'texto': texto})
 
 
 @require_POST
