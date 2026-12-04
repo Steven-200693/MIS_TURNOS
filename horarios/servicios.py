@@ -1463,7 +1463,10 @@ def cambiar_horario(empleado, fecha, inicio):
             "Solo se puede cambiar la hora de un turno de trabajo."
         )
 
-    if _es_supervisor(empleado) and fecha in FESTIVOS_COLOMBIA_2026:
+    es_supervisor = _es_supervisor(empleado)
+    if es_supervisor and (
+        fecha in FESTIVOS_COLOMBIA_2026 or fecha.weekday() == 6
+    ):
         turno.inicio = time(6)
         turno.fin = time(18)
         turno.remoto = True

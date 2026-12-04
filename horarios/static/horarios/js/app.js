@@ -1107,9 +1107,11 @@ function abrirEdicion(emp, dia) {
     .includes(normalizarRol(emp.rol));
   const indiceDia = datosSemana.dias.indexOf(dia);
   const indiceCalendario = desdeTexto(dia).getDay();
+  const esDomingo = indiceDia === 6 || indiceCalendario === 0;
   const esFinDeSemana =
     indiceDia === 5 || indiceDia === 6 || indiceCalendario === 0 || indiceCalendario === 6;
-  const usaIntercambioFinSemana = esSupervisor && esFinDeSemana;
+  const usaIntercambioFinSemana =
+    esSupervisor && esFinDeSemana && !esDomingo;
   const descansoEnCasilla = actual === dia;
   const diasAlternativos = Object.entries(emp.turnos)
     .filter(([fecha, estado]) =>
@@ -1230,12 +1232,24 @@ function abrirEdicion(emp, dia) {
   $dtFinSemana.classList.toggle('hidden', !usaIntercambioFinSemana);
 
   const puedeEditarHorario =
-    !usaIntercambioFinSemana
-    && !turno.descanso
+    !turno.descanso
     && !turno.novedad
     && Boolean(turno.inicio);
   $dtHorario.classList.toggle('hidden', !puedeEditarHorario);
-  $dtInicio.value = puedeEditarHorario ? turno.inicio : '';
+  const esDomingoSupervisor = esSupervisor && esDomingo;
+  $dtInicio.value = puedeEditarHorario
+    ? (esDomingoSupervisor ? '06:00' : turno.inicio)
+    : '';
+  $dtInicio.readOnly = esDomingoSupervisor;
+  $dtInicio.disabled = false;
+  const $dtHorarioLabel = $dtHorario.querySelector('label');
+  const $dtHorarioAyuda = $dtHorario.querySelector('p');
+  $dtHorarioLabel.textContent = esDomingoSupervisor
+    ? 'Horario fijo del domingo · DS'
+    : 'Cambiar hora de inicio';
+  $dtHorarioAyuda.textContent = esDomingoSupervisor
+    ? 'Los supervisores trabajan los domingos desde casa de 06:00 a 18:00.'
+    : 'La hora de fin conserva la duración del turno actual.';
 
   const franjasDisponibles = puedeCambiarFranja
     ? datosSemana.franjas.filter(

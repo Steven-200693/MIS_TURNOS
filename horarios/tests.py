@@ -2317,7 +2317,7 @@ class EdicionHorarioManualTests(TestCase):
         )
         self.assertEqual(respuesta_novedad.status_code, 400)
 
-    def test_edicion_de_turno_especial_conserva_su_duracion_de_doce_horas(self):
+    def test_edicion_del_domingo_de_supervisor_fija_horario_ds(self):
         rol_supervisor = Rol.objects.create(nombre='Supervisor', horas_por_dia=6)
         franja_supervisor = Franja.objects.create(
             rol=rol_supervisor, nombre='06 a 12', hora_inicio='06:00'
@@ -2348,9 +2348,45 @@ class EdicionHorarioManualTests(TestCase):
 
         self.assertEqual(respuesta.status_code, 200)
         turno = Turno.objects.get(empleado=supervisor, fecha=fecha_domingo)
-        self.assertEqual(turno.inicio.isoformat(), '07:00:00')
-        self.assertEqual(turno.fin.isoformat(), '19:00:00')
+        self.assertEqual(turno.inicio.isoformat(), '06:00:00')
+        self.assertEqual(turno.fin.isoformat(), '18:00:00')
         self.assertTrue(turno.remoto)
+
+    def test_convertir_descanso_domingo_supervisor_lo_fija_en_ds(self):
+        rol_supervisor = Rol.objects.create(nombre='Supervisor', horas_por_dia=6)
+        franja_supervisor = Franja.objects.create(
+            rol=rol_supervisor, nombre='Supervisor', hora_inicio='12:00'
+        )
+        supervisor = Empleado.objects.create(
+            nombre='Supervisor domingo', rol=rol_supervisor,
+            franja=franja_supervisor,
+        )
+        fecha_domingo = self.lunes + timedelta(days=6)
+        Turno.objects.create(
+            empleado=supervisor,
+            fecha=fecha_domingo,
+            franja=franja_supervisor,
+            descanso=True,
+            inicio=None,
+            fin=None,
+        )
+
+        respuesta = self.client.post(
+            '/api/turnos/descanso/trabajar/',
+            data={
+                'empleado_id': supervisor.id,
+                'fecha': fecha_domingo.isoformat(),
+            },
+            content_type='application/json',
+        )
+
+        self.assertEqual(respuesta.status_code, 200)
+        turno = Turno.objects.get(empleado=supervisor, fecha=fecha_domingo)
+        self.assertFalse(turno.descanso)
+        self.assertEqual(turno.inicio.isoformat(), '06:00:00')
+        self.assertEqual(turno.fin.isoformat(), '18:00:00')
+        self.assertTrue(turno.remoto)
+        self.assertTrue(turno.manual)
 
 
 class ExportacionPartesNocturnosTests(TestCase):
