@@ -98,7 +98,7 @@
 
     <!-- Ayuda según el tipo de usuario -->
     {% if es_admin %}
-      <p class="text-sm text-slate-600 mb-3">Haz clic en cualquier casilla para editar el texto visible. También puedes mover o convertir descansos; en supervisores, convertir descansos de fin de semana en turnos manuales de 12 horas.</p>
+      <p class="text-sm text-slate-600 mb-3">Haz clic en una casilla para editarla. En supervisores, puedes cambiar el horario semanal y, desde sábado o domingo, asignar o intercambiar manualmente turnos de fin de semana de 12 horas.</p>
     {% else %}
       <p class="text-sm bg-sky-100 text-sky-800 rounded px-3 py-2 mb-3">
         Estás en modo lectura. Para editar o generar turnos,
@@ -274,7 +274,7 @@
     </div>
   </dialog>
 
-  <script src="{% static 'horarios/js/app.js' %}?v=20261204-texto-personalizado"></script>
+  <script src="{% static 'horarios/js/app.js' %}?v=20261207-supervisores-fin-semana-manual"></script>
 </body>
 </html>
 

@@ -1110,8 +1110,7 @@ function abrirEdicion(emp, dia) {
   const esDomingo = indiceDia === 6 || indiceCalendario === 0;
   const esFinDeSemana =
     indiceDia === 5 || indiceDia === 6 || indiceCalendario === 0 || indiceCalendario === 6;
-  const usaIntercambioFinSemana =
-    esSupervisor && esFinDeSemana && !esDomingo;
+  const usaIntercambioFinSemana = esSupervisor && esFinDeSemana;
   const descansoEnCasilla = actual === dia;
   const diasAlternativos = Object.entries(emp.turnos)
     .filter(([fecha, estado]) =>
@@ -1148,6 +1147,10 @@ function abrirEdicion(emp, dia) {
     'hidden',
     !puedeConvertirDescanso
   );
+  $dtDescansoTrabajarBtn.textContent =
+    esSupervisor && esFinDeSemana
+      ? 'Asignar turno manual de 12 horas'
+      : 'Convertir descanso en día laboral';
   $dtMoverDestinoLabel.classList.toggle('hidden', !puedeMover || !descansoEnCasilla);
   $dtMoverDestino.classList.toggle('hidden', !puedeMover || !descansoEnCasilla);
   $dtAgregarDescansoBtn.textContent = turno.novedad === 'PERMISO'
@@ -1224,7 +1227,7 @@ function abrirEdicion(emp, dia) {
   });
   if (usaIntercambioFinSemana && !turno.descanso) {
     $dtFinSemana.querySelector('label').textContent =
-      `Cambiar el turno del ${nombreDia(dia)} de ${emp.nombre}`;
+      `Cambiar el turno de 12 horas del ${nombreDia(dia)} de ${emp.nombre}`;
   } else {
     $dtFinSemana.querySelector('label').textContent =
       'Cambiar el turno de fin de semana con otro supervisor';
