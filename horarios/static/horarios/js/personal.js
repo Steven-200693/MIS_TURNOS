@@ -237,17 +237,32 @@ function formFranja(franja = {}) {
     mostrarMensaje('Primero crea al menos un rol.', 'error');
     return;
   }
-  abrirFormulario(franja.id ? 'Editar franja' : 'Nueva franja', [
+  const controles = abrirFormulario(franja.id ? 'Editar franja' : 'Nueva franja', [
     { nombre: 'rol_id', etiqueta: 'Rol', tipo: 'select', numerico: true,
       opciones: datos.roles.map(r => ({ valor: r.id, texto: r.nombre })) },
     { nombre: 'nombre', etiqueta: 'Nombre de la franja (ej. Mañana)', tipo: 'text' },
     { nombre: 'hora_inicio', etiqueta: 'Hora de entrada', tipo: 'time' },
+    { nombre: 'duracion_horas', etiqueta: 'Duración del turno', tipo: 'select',
+      numerico: true,
+      opciones: [
+        { valor: 0, texto: 'Duración habitual del rol' },
+        { valor: 12, texto: '12 horas (solo supervisores)' },
+      ] },
     { nombre: 'minimo_personas', etiqueta: 'Mínimo de personas por día', tipo: 'number', min: 0, max: 50 },
-  ], { minimo_personas: 1, ...franja }, async (cuerpo) => {
+  ], { duracion_horas: 0, minimo_personas: 1, ...franja }, async (cuerpo) => {
     await enviar('/api/franjas/guardar/', cuerpo);
     await cargar();
     mostrarMensaje('Franja guardada. Vuelve a generar los turnos para aplicar el cambio.');
   });
+  const actualizarDuracion = () => {
+    const rol = datos.roles.find(item => item.id === Number(controles.rol_id.value));
+    const esSupervisor = rol
+      && rol.nombre.trim().toLocaleLowerCase('es-CO') === 'supervisor';
+    controles.duracion_horas.parentElement.hidden = !esSupervisor;
+    if (!esSupervisor) controles.duracion_horas.value = '0';
+  };
+  actualizarDuracion();
+  controles.rol_id.addEventListener('change', actualizarDuracion);
 }
 
 function formEmpleado(empleado = {}) {

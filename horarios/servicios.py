@@ -150,7 +150,7 @@ def _datos_turno(franja, fecha_dia, estado):
         datos['descanso'] = True
     elif estado == 'trabajo':
         entrada = datetime.combine(fecha_dia, franja.hora_inicio)
-        salida = entrada + timedelta(hours=franja.rol.horas_por_dia)
+        salida = entrada + timedelta(hours=franja.horas_turno)
         datos['inicio'], datos['fin'] = entrada.time(), salida.time()
     else:
         datos['novedad'] = estado
@@ -374,7 +374,7 @@ def _asignar_guardia_festiva(
         if supervisor
         else (
             datetime.combine(fecha, entrada)
-            + timedelta(hours=franja.rol.horas_por_dia)
+            + timedelta(hours=franja.horas_turno)
         ).time()
     )
 
@@ -428,7 +428,7 @@ def _asignar_guardia_festiva(
                 descanso_semanal.inicio = franja_descanso.hora_inicio
                 descanso_semanal.fin = (
                     datetime.combine(descanso_semanal.fecha, franja_descanso.hora_inicio)
-                    + timedelta(hours=franja_descanso.rol.horas_por_dia)
+                    + timedelta(hours=franja_descanso.horas_turno)
                 ).time()
                 descanso_semanal.save(
                     update_fields=['descanso', 'inicio', 'fin']
@@ -933,7 +933,7 @@ def generar_semana(fecha, descartar_manuales=False):
                     descanso_actual.inicio = franja.hora_inicio
                     descanso_actual.fin = (
                         datetime.combine(descanso_actual.fecha, franja.hora_inicio)
-                        + timedelta(hours=franja.rol.horas_por_dia)
+                        + timedelta(hours=franja.horas_turno)
                     ).time()
                     descanso_actual.save(
                         update_fields=['descanso', 'inicio', 'fin']
@@ -1133,8 +1133,16 @@ def _verificar_horas(empleado, fecha):
     descansos = sum(1 for t in turnos if t.descanso)
     trabajados = sum(1 for t in turnos if not t.descanso and not t.novedad)
 
-    horas = trabajados * empleado.rol.horas_por_dia
-    esperado = max(0, 6 - novedades) * empleado.rol.horas_por_dia
+    horas_turno = next(
+        (
+            turno.franja.horas_turno
+            for turno in turnos
+            if turno.franja_id
+        ),
+        empleado.rol.horas_por_dia,
+    )
+    horas = trabajados * horas_turno
+    esperado = max(0, 6 - novedades) * horas_turno
     if descansos != 1 or horas != esperado:
         raise CambioInvalido(
             f"{empleado.nombre} quedaría con {horas} h y debe tener {esperado} h."
@@ -1192,7 +1200,7 @@ def cambiar_franja_semanal(empleado, fecha, franja_id, forzar=False):
         turno.franja = franja_nueva
         if not turno.descanso and not turno.novedad and turno.inicio:
             entrada = datetime.combine(turno.fecha, franja_nueva.hora_inicio)
-            salida = entrada + timedelta(hours=franja_nueva.rol.horas_por_dia)
+            salida = entrada + timedelta(hours=franja_nueva.horas_turno)
             turno.inicio = entrada.time()
             turno.fin = salida.time()
         turno.manual = True
@@ -1299,7 +1307,7 @@ def cambiar_descansos(cambios, forzar=False):
             time(6) if es_guardia_festiva else franja.hora_inicio,
         )
         salida = entrada + timedelta(
-            hours=12 if es_guardia_festiva else franja.rol.horas_por_dia
+            hours=12 if es_guardia_festiva else franja.horas_turno
         )
 
         viejo.descanso, viejo.inicio, viejo.fin = False, entrada.time(), salida.time()
@@ -1423,7 +1431,7 @@ def convertir_descanso_en_trabajo(empleado, fecha):
     duracion = (
         12
         if es_guardia_festiva or es_turno_fin_de_semana_supervisor
-        else franja.rol.horas_por_dia
+        else franja.horas_turno
     )
     turno.descanso = False
     turno.inicio = inicio

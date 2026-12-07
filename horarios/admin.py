@@ -17,7 +17,9 @@ class RolAdmin(admin.ModelAdmin):
 
 @admin.register(Franja)
 class FranjaAdmin(admin.ModelAdmin):
-    list_display = ('rol', 'nombre', 'hora_inicio', 'minimo_personas')
+    list_display = (
+        'rol', 'nombre', 'hora_inicio', 'duracion_horas', 'minimo_personas',
+    )
     list_filter = ('rol',)
 
 

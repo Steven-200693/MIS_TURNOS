@@ -5,6 +5,7 @@ from unittest.mock import patch
 from zipfile import ZipFile
 
 from django.contrib.auth.models import User
+from django.core.exceptions import ValidationError
 from django.test import TestCase
 from openpyxl import load_workbook
 
@@ -18,6 +19,101 @@ from .servicios import (
     cambiar_horario, convertir_descanso_en_trabajo, fecha_fin_vacaciones,
     festivos_colombia, generar_semana,
 )
+
+
+class FranjasDoceHorasSupervisoresTests(TestCase):
+    def setUp(self):
+        self.rol = Rol.objects.create(nombre='Supervisor', horas_por_dia=6)
+        self.franja = Franja.objects.create(
+            rol=self.rol,
+            nombre='Turno largo',
+            hora_inicio='06:00',
+            duracion_horas=12,
+            minimo_personas=0,
+        )
+        self.supervisores = [
+            Empleado.objects.create(
+                nombre=f'Supervisor jornada larga {indice}',
+                rol=self.rol,
+                franja=self.franja,
+                preferencia_descanso='FINDE',
+            )
+            for indice in range(4)
+        ]
+        self.lunes = date(2026, 10, 19)
+        self.admin = User.objects.create_user(
+            username='admin-franja-doce-horas',
+            password='password',
+            is_staff=True,
+        )
+        self.client.force_login(self.admin)
+
+    def test_franja_de_12_horas_se_guarda_y_se_aplica_al_generar(self):
+        respuesta = self.client.post(
+            '/api/franjas/guardar/',
+            data={
+                'id': self.franja.id,
+                'duracion_horas': 12,
+            },
+            content_type='application/json',
+        )
+        self.assertEqual(respuesta.status_code, 200, respuesta.content)
+
+        semana = self.client.get('/api/semana/', {'fecha': self.lunes.isoformat()})
+        franja_api = next(
+            franja for franja in semana.json()['franjas']
+            if franja['id'] == self.franja.id
+        )
+        self.assertEqual(franja_api['hora_fin'], '18:00')
+        self.assertEqual(franja_api['duracion_horas'], 12)
+
+        generar_semana(self.lunes)
+        turnos_laborales = Turno.objects.filter(
+            empleado__in=self.supervisores,
+            fecha__range=(self.lunes, self.lunes + timedelta(days=4)),
+            descanso=False,
+            novedad='',
+        )
+        self.assertTrue(turnos_laborales.exists())
+        self.assertTrue(all(
+            turno.fin == time(18)
+            for turno in turnos_laborales
+        ))
+        datos_semana = self.client.get(
+            '/api/semana/', {'fecha': self.lunes.isoformat()}
+        ).json()
+        for empleado in datos_semana['empleados']:
+            if empleado['rol'] == 'Supervisor':
+                self.assertEqual(
+                    empleado['horas_semana'], empleado['horas_meta']
+                )
+
+    def test_rechaza_franja_de_12_horas_para_otro_rol(self):
+        rol_tecnico = Rol.objects.create(nombre='Técnico', horas_por_dia=7)
+        respuesta = self.client.post(
+            '/api/franjas/guardar/',
+            data={
+                'rol_id': rol_tecnico.id,
+                'nombre': 'Turno técnico',
+                'hora_inicio': '06:00',
+                'duracion_horas': 12,
+                'minimo_personas': 1,
+            },
+            content_type='application/json',
+        )
+        self.assertEqual(respuesta.status_code, 400)
+        self.assertIn('solo están disponibles para supervisores', respuesta.json()['error'])
+        self.assertFalse(Franja.objects.filter(rol=rol_tecnico).exists())
+
+    def test_modelo_rechaza_duraciones_distintas_de_12_personalizadas(self):
+        franja = Franja(
+            rol=self.rol,
+            nombre='Duración inválida',
+            hora_inicio='06:00',
+            duracion_horas=10,
+        )
+        with self.assertRaises(ValidationError):
+            franja.full_clean()
 
 
 class AsignacionActaRetribucionTests(TestCase):

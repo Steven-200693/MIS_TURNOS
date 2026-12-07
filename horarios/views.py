@@ -115,6 +115,7 @@ def api_semana(request):
                 horas_semana += duracion if duracion > 0 else duracion + 24
 
         novedades = sum(1 for turno in turnos.values() if turno['novedad'])
+        horas_dia_meta = e.franja.horas_turno if e.franja else e.rol.horas_por_dia
         if e.id in asignaciones_fin_de_semana:
             horas_meta = 0
             dia_cobertura = asignaciones_fin_de_semana[e.id]
@@ -130,7 +131,7 @@ def api_semana(request):
                     ):
                         horas_meta += 12
                 elif indice < 5:
-                    horas_meta += e.rol.horas_por_dia
+                    horas_meta += horas_dia_meta
                 elif (
                     not turno.get('descanso')
                     and turno.get('inicio')
@@ -143,7 +144,7 @@ def api_semana(request):
                 ):
                     horas_meta += 12
         else:
-            horas_meta = max(0, 6 - novedades) * e.rol.horas_por_dia
+            horas_meta = max(0, 6 - novedades) * horas_dia_meta
         empleados.append({
             'id': e.id,
             'nombre': e.nombre,
@@ -175,6 +176,7 @@ def api_semana(request):
                 'nombre': franja.nombre,
                 'hora_inicio': franja.hora_inicio.strftime('%H:%M'),
                 'hora_fin': franja.hora_fin().strftime('%H:%M'),
+                'duracion_horas': franja.horas_turno,
             }
             for franja in Franja.objects.select_related('rol').order_by(
                 'rol__nombre', 'hora_inicio'
@@ -849,6 +851,7 @@ def api_personal(request):
         {'id': f.id, 'rol_id': f.rol_id, 'rol': f.rol.nombre, 'nombre': f.nombre,
          'hora_inicio': f.hora_inicio.strftime('%H:%M'),
          'hora_fin': f.hora_fin().strftime('%H:%M'),
+         'duracion_horas': f.duracion_horas,
          'minimo_personas': f.minimo_personas, 'activos': f.activos}
         for f in Franja.objects.select_related('rol').annotate(
             activos=Count('empleado', filter=Q(empleado__activo=True))
@@ -986,7 +989,7 @@ def api_rol_guardar(request):
 def api_franja_guardar(request):
     return _guardar(
         request, Franja,
-        ['rol_id', 'nombre', 'hora_inicio', 'minimo_personas'],
+        ['rol_id', 'nombre', 'hora_inicio', 'duracion_horas', 'minimo_personas'],
     )
 
 

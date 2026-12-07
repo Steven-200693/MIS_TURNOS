@@ -21,14 +21,37 @@ class Franja(models.Model):
     rol = models.ForeignKey(Rol, on_delete=models.CASCADE)
     nombre = models.CharField(max_length=50)
     hora_inicio = models.TimeField()
+    duracion_horas = models.PositiveSmallIntegerField(default=0)
     minimo_personas = models.PositiveSmallIntegerField(default=1)
 
     class Meta:
         ordering = ['rol__nombre', 'hora_inicio']
 
+    @property
+    def horas_turno(self):
+        return self.duracion_horas or self.rol.horas_por_dia
+
     def hora_fin(self):
         inicio = datetime.combine(date.today(), self.hora_inicio)
-        return (inicio + timedelta(hours=self.rol.horas_por_dia)).time()
+        return (inicio + timedelta(hours=self.horas_turno)).time()
+
+    def clean(self):
+        if self.duracion_horas not in (0, 12):
+            raise ValidationError(
+                'La duración personalizada solo puede ser de 12 horas.'
+            )
+        nombre_rol = Rol.objects.filter(pk=self.rol_id).values_list(
+            'nombre', flat=True
+        ).first()
+        if self.duracion_horas == 12 and nombre_rol:
+            if nombre_rol.strip().casefold() != 'supervisor':
+                raise ValidationError(
+                    'Las franjas de 12 horas solo están disponibles para supervisores.'
+                )
+        elif self.duracion_horas == 12:
+            raise ValidationError(
+                'Selecciona un rol Supervisor para usar una franja de 12 horas.'
+            )
 
     def __str__(self):
         return f"{self.rol.nombre} · {self.nombre} ({self.hora_inicio:%H:%M}-{self.hora_fin():%H:%M})"
