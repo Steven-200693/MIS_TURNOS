@@ -125,6 +125,19 @@ function turnoGenerado(turno) {
   );
 }
 
+function semanaTurnosCompleta(empleado) {
+  return datosSemana.dias.every(fecha => {
+    const turno = empleado.turnos[fecha];
+    return Boolean(
+      turno && (
+        turno.descanso
+        || turno.novedad
+        || (turno.inicio && turno.fin)
+      )
+    );
+  });
+}
+
 // '2026-10-21' -> 'Mié'
 function nombreDia(fecha) {
   return DIAS[datosSemana.dias.indexOf(fecha)];
@@ -801,6 +814,48 @@ function celdaTurno(turno, esHoy, emp, dia) {
   return td;
 }
 
+async function limpiarSemanaSupervisor(empleado, boton) {
+  if (!confirm(
+    `Se dejarán en blanco solo los turnos de ${empleado.nombre} ` +
+    `de la semana ${datosSemana.lunes}. Su franja permanente y los turnos ` +
+    'de los demás supervisores no cambiarán. Las novedades registradas ' +
+    'se volverán a aplicar al generar la semana. ¿Continuar?'
+  )) {
+    return;
+  }
+
+  boton.disabled = true;
+  try {
+    const respuesta = await fetch('/api/supervisores/limpiar-semana/', {
+      method: 'POST',
+      headers: {
+        'X-CSRFToken': leerCookie('csrftoken'),
+        'Content-Type': 'application/x-www-form-urlencoded',
+      },
+      body: new URLSearchParams({
+        fecha: fechaActual,
+        empleado_id: String(empleado.id),
+      }),
+    });
+    const datos = await respuesta.json().catch(() => ({}));
+    if (!respuesta.ok) {
+      throw new Error(datos.error || 'El servidor respondió ' + respuesta.status);
+    }
+
+    mostrarOk(
+      `Se limpiaron ${datos.limpiados} casilla(s) de ${empleado.nombre}. ` +
+      'Su franja permanente no cambió. Pulsa «Generar turnos de esta semana» ' +
+      'antes de editar su franja semanal o sus descansos.'
+    );
+    await cargar();
+    await cargarDashboardDescansos();
+  } catch (error) {
+    mostrarError('No se pudieron limpiar los turnos: ' + error.message);
+  } finally {
+    boton.disabled = false;
+  }
+}
+
 function pintar(datos) {
   datosSemana = datos;
   pintarDistribucionTecnicos(datos.distribucion_tecnicos);
@@ -887,6 +942,20 @@ function pintar(datos) {
     const tdNombre = el('td', 'p-3 sticky left-0 bg-white');
     tdNombre.appendChild(el('div', 'font-medium', e.nombre));
     tdNombre.appendChild(el('div', 'text-xs text-slate-500', e.franja || 'Sin franja'));
+    if (ES_ADMIN && normalizarRol(e.rol) === 'supervisor') {
+      const botonLimpiarSupervisor = el(
+        'button',
+        'mt-1 text-xs text-rose-700 underline hover:text-rose-900 disabled:opacity-50',
+        'Limpiar semana'
+      );
+      botonLimpiarSupervisor.type = 'button';
+      botonLimpiarSupervisor.title =
+        `Limpiar solo los turnos de esta semana de ${e.nombre}`;
+      botonLimpiarSupervisor.addEventListener('click', () =>
+        limpiarSemanaSupervisor(e, botonLimpiarSupervisor)
+      );
+      tdNombre.appendChild(botonLimpiarSupervisor);
+    }
     fila.appendChild(tdNombre);
 
     // Una celda por día
@@ -1076,6 +1145,8 @@ const $dtFranjaBtn = document.getElementById('dt-franja-btn');
 const $dtFinSemana = document.getElementById('dt-fin-semana');
 const $dtSupervisorCompanero = document.getElementById('dt-supervisor-companero');
 const $dtFinSemanaBtn = document.getElementById('dt-fin-semana-btn');
+const $dtFinSemanaLabel = $dtFinSemana.querySelector('label');
+const $dtFinSemanaAyuda = $dtFinSemana.querySelector('p');
 const $dtHorario = document.getElementById('dt-horario');
 const $dtInicio = document.getElementById('dt-inicio');
 const $dtHorarioBtn = document.getElementById('dt-horario-btn');
@@ -1090,6 +1161,7 @@ let reintentar = null;   // función que repite el cambio con forzar = true
 function abrirEdicion(emp, dia) {
   const turno = emp.turnos[dia] || {};
   const actual = diaDescanso(emp);
+  const semanaCompleta = semanaTurnosCompleta(emp);
   contexto = { emp, dia };
   reintentar = null;
   $dtError.textContent = '';
@@ -1103,7 +1175,7 @@ function abrirEdicion(emp, dia) {
 
   // Opción 1: mover el descanso a este día (solo si hoy trabaja)
   const esSupervisor = normalizarRol(emp.rol) === 'supervisor';
-  const puedeCambiarFranja = ['tecnico', 'supervisor']
+  const puedeCambiarFranja = semanaCompleta && ['tecnico', 'supervisor']
     .includes(normalizarRol(emp.rol));
   const indiceDia = datosSemana.dias.indexOf(dia);
   const indiceCalendario = desdeTexto(dia).getDay();
@@ -1123,15 +1195,18 @@ function abrirEdicion(emp, dia) {
     )
     .map(([fecha, estado]) => ({ fecha, reemplazaPermiso: estado.novedad === 'PERMISO' }));
   const puedeMover =
-    !usaIntercambioFinSemana
+    semanaCompleta
+    && !usaIntercambioFinSemana
     && actual !== null
     && (!turno.descanso || diasAlternativos.length > 0);
   const puedeAgregarDescanso =
-    !usaIntercambioFinSemana
+    semanaCompleta
+    && !usaIntercambioFinSemana
     && !turno.descanso
     && (!turno.novedad || turno.novedad === 'PERMISO');
   const puedeConvertirDescanso =
-    (!usaIntercambioFinSemana || esSupervisor)
+    semanaCompleta
+    && (!usaIntercambioFinSemana || esSupervisor)
     && Boolean(turno.descanso)
     && !turno.novedad;
   $dtMover.classList.toggle(
@@ -1195,7 +1270,7 @@ function abrirEdicion(emp, dia) {
   const hayCompaneros = companeros.length > 0 && actual !== null;
   $dtCambio.classList.toggle(
     'hidden',
-    usaIntercambioFinSemana || !hayCompaneros
+    !semanaCompleta || usaIntercambioFinSemana || !hayCompaneros
   );
 
   const estadoFinDeSemana = persona => {
@@ -1226,16 +1301,29 @@ function abrirEdicion(emp, dia) {
     $dtSupervisorCompanero.add(new Option(`${persona.nombre} · ${patron}`, persona.id));
   });
   if (usaIntercambioFinSemana && !turno.descanso) {
-    $dtFinSemana.querySelector('label').textContent =
-      `Cambiar el turno de 12 horas del ${nombreDia(dia)} de ${emp.nombre}`;
+    $dtFinSemanaLabel.textContent =
+      `Asignar descanso el ${nombreDia(dia)} a ${emp.nombre}`;
+    $dtFinSemanaAyuda.textContent =
+      'El supervisor seleccionado cubrirá el turno de 12 horas. Si está libre ' +
+      'ambos días, tú descansarás todo el fin de semana; si trabaja el otro día, ' +
+      'intercambiarán sus turnos.';
+    $dtFinSemanaBtn.textContent = 'Asignar descanso';
   } else {
-    $dtFinSemana.querySelector('label').textContent =
+    $dtFinSemanaLabel.textContent =
       'Cambiar el turno de fin de semana con otro supervisor';
+    $dtFinSemanaAyuda.textContent =
+      'Si eliges a alguien libre ambos días, asumirá este turno y tú descansarás ' +
+      'sábado y domingo. También puedes intercambiar los turnos entre supervisores.';
+    $dtFinSemanaBtn.textContent = 'Aplicar cambio';
   }
-  $dtFinSemana.classList.toggle('hidden', !usaIntercambioFinSemana);
+  $dtFinSemana.classList.toggle(
+    'hidden',
+    !semanaCompleta || !usaIntercambioFinSemana
+  );
 
   const puedeEditarHorario =
-    !turno.descanso
+    semanaCompleta
+    && !turno.descanso
     && !turno.novedad
     && Boolean(turno.inicio);
   $dtHorario.classList.toggle('hidden', !puedeEditarHorario);
@@ -1273,7 +1361,11 @@ function abrirEdicion(emp, dia) {
     !puedeCambiarFranja || franjasDisponibles.length < 2
   );
 
-  if (
+  if (!semanaCompleta) {
+    $dtError.textContent =
+      `Esta semana está vacía o incompleta para ${emp.nombre}. Pulsa ` +
+      '«Generar turnos de esta semana» antes de asignar la franja o editar descansos.';
+  } else if (
     !puedeMover && !puedeAgregarDescanso && !puedeConvertirDescanso
     && !hayCompaneros && !puedeEditarHorario
     && !(usaIntercambioFinSemana && supervisores.length > 0)
@@ -1282,6 +1374,8 @@ function abrirEdicion(emp, dia) {
     $dtError.textContent =
       turno.descanso && actual === dia && diasAlternativos.length === 0
         ? 'No hay otro día laborable disponible sin novedad para mover el descanso.'
+        : usaIntercambioFinSemana && !turno.descanso
+        ? 'No hay otro supervisor disponible para cubrir el descanso elegido.'
         : usaIntercambioFinSemana
         ? 'No hay otro supervisor disponible con un patrón distinto para intercambiar.'
         : 'No hay cambios disponibles para esta casilla.';
@@ -1292,13 +1386,20 @@ function abrirEdicion(emp, dia) {
 async function ejecutarCambio(url, cuerpo) {
   $dtError.textContent = '';
   $dtForzar.classList.add('hidden');
+  const turnoActual = contexto.emp.turnos[contexto.dia];
+  const asignaDescansoFinDeSemana =
+    url === '/api/supervisores/fin-de-semana/intercambiar/'
+    && Boolean(turnoActual)
+    && !turnoActual.descanso;
 
   const r = await enviarJSON(url, cuerpo);
   if (r.ok) {
     $dlg.close();
     await cargar();
     await cargarDashboardDescansos();
-    mostrarOk('Cambio aplicado. Quedó marcado con ✎ y el generador lo respetará.');
+    mostrarOk(asignaDescansoFinDeSemana
+      ? 'Descanso asignado. El cambio quedó marcado con ✎ y el generador lo respetará.'
+      : 'Cambio aplicado. Quedó marcado con ✎ y el generador lo respetará.');
     return;
   }
   if (r.estado === 409 && r.datos.problemas) {

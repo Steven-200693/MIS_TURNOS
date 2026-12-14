@@ -1145,19 +1145,47 @@ def api_limpiar_semana(request):
             {'error': 'Fecha inválida. Usa el formato AAAA-MM-DD.'}, status=400
         )
 
+    limpiados = _limpiar_turnos_semana(fecha)
+    return JsonResponse({'ok': True, 'limpiados': limpiados})
+
+
+@require_POST
+@solo_staff
+def api_supervisor_semana_limpiar(request):
+    fecha = _fecha_estricta(request.POST.get('fecha'))
+    empleado = _buscar_empleado(request.POST.get('empleado_id'))
+    if fecha is None or empleado is None:
+        return JsonResponse(
+            {'error': 'Indica un supervisor activo y una fecha válida.'},
+            status=400,
+        )
+    if not _es_supervisor(empleado):
+        return JsonResponse(
+            {'error': 'Esta acción solo está disponible para supervisores.'},
+            status=400,
+        )
+
+    limpiados = _limpiar_turnos_semana(fecha, empleado=empleado)
+    return JsonResponse({'ok': True, 'limpiados': limpiados})
+
+
+def _limpiar_turnos_semana(fecha, empleado=None):
     lunes = lunes_de(fecha)
-    domingo = lunes + timedelta(days=6)
-    limpiados = Turno.objects.filter(
-        fecha__range=(lunes, domingo)
-    ).update(
+    turnos = Turno.objects.filter(
+        fecha__range=(lunes, lunes + timedelta(days=6))
+    )
+    if empleado is not None:
+        turnos = turnos.filter(empleado=empleado)
+    return turnos.update(
         descanso=False,
         inicio=None,
         fin=None,
+        remoto=False,
         manual=False,
         novedad='',
         texto_personalizado='',
+        trabajar_sin_descanso_semanal=False,
     )
-    return JsonResponse({'ok': True, 'limpiados': limpiados})
 
 
 def _fecha_estricta(texto):

@@ -844,6 +844,133 @@ class RotacionFinDeSemanaSupervisoresTests(TestCase):
         descanso.refresh_from_db()
         self.assertTrue(descanso.descanso)
 
+    def test_limpia_solo_los_turnos_de_un_supervisor_y_conserva_su_franja(self):
+        admin = User.objects.create_user(
+            username='admin-limpiar-semana-supervisor',
+            password='password',
+            is_staff=True,
+        )
+        self.client.force_login(admin)
+        generar_semana(self.lunes)
+        supervisor = self.supervisores[0]
+        domingo = self.lunes + timedelta(days=6)
+        otros_supervisores = [
+            persona for persona in self.supervisores if persona != supervisor
+        ]
+        franjas_antes = list(
+            Turno.objects.filter(
+                empleado=supervisor,
+                fecha__range=(self.lunes, domingo),
+            ).order_by('fecha').values_list('fecha', 'franja_id')
+        )
+        otros_turnos_antes = list(
+            Turno.objects.filter(
+                empleado__in=otros_supervisores,
+                fecha__range=(self.lunes, domingo),
+            ).order_by('empleado_id', 'fecha').values_list(
+                'empleado_id', 'fecha', 'franja_id', 'descanso', 'inicio',
+                'fin', 'remoto', 'manual', 'novedad',
+            )
+        )
+        Turno.objects.filter(
+            empleado=supervisor,
+            fecha__range=(self.lunes, domingo),
+        ).update(
+            manual=True,
+            trabajar_sin_descanso_semanal=True,
+            texto_personalizado='Ajuste manual',
+        )
+
+        respuesta = self.client.post(
+            '/api/supervisores/limpiar-semana/',
+            {'empleado_id': supervisor.id, 'fecha': self.lunes.isoformat()},
+        )
+
+        self.assertEqual(respuesta.status_code, 200, respuesta.content)
+        self.assertEqual(respuesta.json()['limpiados'], 7)
+        turnos_limpiados = Turno.objects.filter(
+            empleado=supervisor,
+            fecha__range=(self.lunes, domingo),
+        ).order_by('fecha')
+        self.assertEqual(
+            list(turnos_limpiados.values_list('fecha', 'franja_id')),
+            franjas_antes,
+        )
+        for turno in turnos_limpiados:
+            self.assertFalse(turno.descanso)
+            self.assertIsNone(turno.inicio)
+            self.assertIsNone(turno.fin)
+            self.assertFalse(turno.remoto)
+            self.assertFalse(turno.manual)
+            self.assertFalse(turno.trabajar_sin_descanso_semanal)
+            self.assertEqual(turno.novedad, '')
+            self.assertEqual(turno.texto_personalizado, '')
+        self.assertEqual(
+            list(
+                Turno.objects.filter(
+                    empleado__in=otros_supervisores,
+                    fecha__range=(self.lunes, domingo),
+                ).order_by('empleado_id', 'fecha').values_list(
+                    'empleado_id', 'fecha', 'franja_id', 'descanso', 'inicio',
+                    'fin', 'remoto', 'manual', 'novedad',
+                )
+            ),
+            otros_turnos_antes,
+        )
+
+    def test_pide_generar_la_semana_antes_de_cambiar_franja_o_descanso(self):
+        admin = User.objects.create_user(
+            username='admin-semana-supervisor-incompleta',
+            password='password',
+            is_staff=True,
+        )
+        self.client.force_login(admin)
+        generar_semana(self.lunes)
+        supervisor = self.supervisores[0]
+        domingo = self.lunes + timedelta(days=6)
+        self.client.post(
+            '/api/supervisores/limpiar-semana/',
+            {'empleado_id': supervisor.id, 'fecha': self.lunes.isoformat()},
+        )
+
+        cambiar_franja = self.client.post(
+            '/api/empleados/franja/',
+            data={
+                'empleado_id': supervisor.id,
+                'fecha': self.lunes.isoformat(),
+                'franja_id': self.franjas[1].id,
+            },
+            content_type='application/json',
+        )
+        agregar_descanso = self.client.post(
+            '/api/turnos/descanso/agregar/',
+            data={
+                'empleado_id': supervisor.id,
+                'fecha': self.lunes.isoformat(),
+            },
+            content_type='application/json',
+        )
+
+        self.assertEqual(cambiar_franja.status_code, 400)
+        self.assertIn('Genera la semana', cambiar_franja.json()['error'])
+        self.assertEqual(agregar_descanso.status_code, 400)
+        self.assertIn('Genera la semana', agregar_descanso.json()['error'])
+
+        generar_semana(self.lunes)
+        turnos = list(
+            Turno.objects.filter(
+                empleado=supervisor,
+                fecha__range=(self.lunes, domingo),
+            )
+        )
+        self.assertEqual(len(turnos), 7)
+        self.assertTrue(all(
+            turno.descanso
+            or turno.novedad
+            or (turno.inicio and turno.fin)
+            for turno in turnos
+        ))
+
     def test_rotacion_de_festivos_cambia_supervisor_y_manual_asigna_ds(self):
         festivo_uno = date(2026, 11, 2)
         festivo_dos = date(2026, 11, 16)

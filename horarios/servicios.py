@@ -1102,6 +1102,15 @@ def dia_descanso(empleado, fecha):
     return turno.fecha if turno else None
 
 
+def _semana_turnos_completa(turnos):
+    return len(turnos) == 7 and all(
+        turno.descanso
+        or turno.novedad
+        or (turno.inicio and turno.fin)
+        for turno in turnos
+    )
+
+
 def _revisar_cobertura(deltas):
     """deltas: {(franja_id, fecha): cambio en cuántos trabajan}. Devuelve los problemas."""
     problemas = []
@@ -1176,9 +1185,10 @@ def cambiar_franja_semanal(empleado, fecha, franja_id, forzar=False):
         .filter(empleado=empleado, fecha__range=(lunes, lunes + timedelta(days=6)))
         .order_by('fecha')
     )
-    if not turnos:
+    if not _semana_turnos_completa(turnos):
         raise CambioInvalido(
-            f"{empleado.nombre} no tiene turnos generados en esa semana."
+            f"{empleado.nombre} no tiene todos los turnos generados en esa semana. "
+            "Genera la semana antes de cambiar la franja."
         )
 
     deltas = defaultdict(int)
@@ -1266,9 +1276,10 @@ def cambiar_descansos(cambios, forzar=False):
             for t in Turno.objects.select_related('franja__rol')
             .filter(empleado=emp, fecha__in=_dias_de_semana(nueva))
         }
-        if len(turnos) < 7:
+        if not _semana_turnos_completa(list(turnos.values())):
             raise CambioInvalido(
-                f"{emp.nombre} no tiene turnos generados en esa semana. Genera la semana primero."
+                f"{emp.nombre} no tiene todos los turnos generados en esa semana. "
+                "Genera la semana antes de asignar el descanso."
             )
         viejo = next((t for t in turnos.values() if t.descanso), None)
         if viejo is None:
@@ -1357,10 +1368,10 @@ def agregar_descanso(empleado, fecha, forzar=False):
             empleado=empleado, fecha__in=dias
         )
     }
-    if len(turnos) < 7:
+    if not _semana_turnos_completa(list(turnos.values())):
         raise CambioInvalido(
-            f"{empleado.nombre} no tiene turnos generados en esa semana. "
-            "Genera la semana primero."
+            f"{empleado.nombre} no tiene todos los turnos generados en esa semana. "
+            "Genera la semana antes de asignar el descanso."
         )
     turno = turnos[fecha]
     if turno.descanso:
