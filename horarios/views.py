@@ -524,14 +524,23 @@ def api_exportar_semana_excel(request):
                 fila.append('')
                 celdas_turno.append((None, None))
             elif turno.texto_personalizado:
-                fila.append(turno.texto_personalizado)
                 if turno.novedad:
                     color = colores_novedad.get(turno.novedad, 'E2E8F0')
                     es_turno = False
+                    fila.append(turno.texto_personalizado)
                 elif turno.descanso:
                     color, es_turno = 'FFFFFF', False
+                    fila.append(turno.texto_personalizado)
                 elif turno.inicio and turno.fin:
                     hora_inicio = turno.inicio.strftime('%H:%M')
+                    hora_fin = turno.fin.strftime('%H:%M')
+                    cruza = turno.fin < turno.inicio
+                    valor = f'{hora_inicio}–{hora_fin}'
+                    if cruza:
+                        valor += ' (+1)'
+                    if turno.remoto:
+                        valor += ' (DS)'
+                    fila.append(f'{valor}\n{turno.texto_personalizado}')
                     color = colores_franja.get(hora_inicio, 'F1F5F9')
                     if empleado.rol.nombre.strip().casefold() == 'supervisor':
                         if hora_inicio == '09:00':
@@ -541,6 +550,7 @@ def api_exportar_semana_excel(request):
                     es_turno = True
                 else:
                     color, es_turno = None, False
+                    fila.append(turno.texto_personalizado)
                 celdas_turno.append((color, es_turno))
             elif turno.novedad:
                 fila.append(nombre_novedad.get(turno.novedad, turno.novedad))

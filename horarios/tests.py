@@ -2003,6 +2003,11 @@ class EdicionTextoPersonalizadoTurnosTests(TestCase):
     def test_admin_edita_texto_sin_alterar_turno_y_se_conserva_al_regenerar(self):
         fecha = self.lunes
         turno = Turno.objects.get(empleado=self.empleado, fecha=fecha)
+        turno.descanso = False
+        turno.inicio = time(6, 0)
+        turno.fin = time(13, 0)
+        turno.novedad = ''
+        turno.save(update_fields=['descanso', 'inicio', 'fin', 'novedad'])
         estado_original = (turno.descanso, turno.inicio, turno.fin, turno.manual)
 
         respuesta = self.client.post(
@@ -2032,6 +2037,12 @@ class EdicionTextoPersonalizadoTurnosTests(TestCase):
         turno_api = semana.json()['empleados'][0]['turnos'][fecha.isoformat()]
         self.assertEqual(turno_api['texto_personalizado'], 'Despedida')
 
+        turno.descanso = False
+        turno.inicio = time(6, 0)
+        turno.fin = time(13, 0)
+        turno.novedad = ''
+        turno.save(update_fields=['descanso', 'inicio', 'fin', 'novedad'])
+
         exportacion = self.client.get(
             '/api/semana/exportar-excel/', {'fecha': fecha.isoformat()}
         )
@@ -2041,7 +2052,10 @@ class EdicionTextoPersonalizadoTurnosTests(TestCase):
             numero for numero in range(4, libro.active.max_row + 1)
             if libro.active.cell(numero, 2).value == self.empleado.nombre
         )
-        self.assertEqual(libro.active.cell(fila, 4).value, 'Despedida')
+        celda_excel = libro.active.cell(fila, 4).value
+        self.assertIn('06:00', celda_excel)
+        self.assertIn('13:00', celda_excel)
+        self.assertIn('Despedida', celda_excel)
 
     def test_rechaza_texto_demasiado_largo_y_limpia_texto_con_la_semana(self):
         fecha = self.lunes

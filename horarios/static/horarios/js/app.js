@@ -168,7 +168,9 @@ function empleadosDelHorario() {
 
 function textoTurno(turno) {
   if (!turno) return '';
-  if (turno.texto_personalizado) return turno.texto_personalizado;
+  if (turno.texto_personalizado && (!turno.inicio || !turno.fin || turno.novedad || turno.descanso)) {
+    return turno.texto_personalizado;
+  }
   if (turno.novedad) return NOVEDADES[turno.novedad]?.texto || turno.novedad;
   if (turno.descanso) return 'Descanso';
   if (!turno.inicio || !turno.fin) return '';
@@ -304,6 +306,21 @@ function dibujarImagenHorario() {
       const contenido = textoTurno(turno);
       if (contenido) {
         ctx.fillText(contenido, x + 8, y + 27, diaAncho - 16);
+      }
+      if (
+        turno?.texto_personalizado
+        && turno.inicio
+        && turno.fin
+        && !turno.novedad
+        && !turno.descanso
+      ) {
+        ctx.font = 'bold 10px Arial, sans-serif';
+        ctx.fillText(
+          turno.texto_personalizado,
+          x + 8,
+          y + 43,
+          diaAncho - 16,
+        );
       }
       if (festivo) {
         ctx.strokeStyle = '#f59e0b';
@@ -764,7 +781,7 @@ function celdaTurno(turno, esHoy, emp, dia) {
     if (festivo) td.classList.add('border-t-2', 'border-t-amber-500');
   }
 
-  if (turno?.texto_personalizado) {
+  if (turno?.texto_personalizado && !tieneHorario) {
     const clasesTexto = turno.novedad
       ? (NOVEDADES[turno.novedad]?.clases || 'bg-slate-200 text-slate-800')
       : 'bg-white text-slate-800';
@@ -801,6 +818,13 @@ function celdaTurno(turno, esHoy, emp, dia) {
           ? 'text-xs font-semibold text-white'
           : 'text-xs font-semibold text-sky-700',
         'DS',
+      ));
+    }
+    if (turno.texto_personalizado) {
+      td.appendChild(el(
+        'div',
+        'mt-1 inline-block max-w-full whitespace-normal break-words rounded px-1 py-0.5 text-[10px] font-semibold bg-white text-slate-800',
+        turno.texto_personalizado,
       ));
     }
   }
@@ -1129,6 +1153,9 @@ const $dtTitulo = document.getElementById('dt-titulo');
 const $dtSub = document.getElementById('dt-sub');
 const $dtTexto = document.getElementById('dt-texto');
 const $dtTextoGuardar = document.getElementById('dt-texto-guardar');
+const $dtBioManana = document.getElementById('dt-bio-manana');
+const $dtBioTarde = document.getElementById('dt-bio-tarde');
+const $dtBioNoche = document.getElementById('dt-bio-noche');
 const $dtMover = document.getElementById('dt-mover');
 const $dtMoverTexto = document.getElementById('dt-mover-texto');
 const $dtMoverDestinoLabel = document.getElementById('dt-mover-destino-label');
@@ -1471,6 +1498,21 @@ $dtHorarioBtn.addEventListener('click', () => {
     fecha: contexto.dia,
     inicio: $dtInicio.value,
   });
+});
+
+$dtBioManana.addEventListener('click', () => {
+  $dtTexto.value = 'BIOMÉTRICO MAÑANA 7:00–8:00';
+  $dtTexto.focus();
+});
+
+$dtBioTarde.addEventListener('click', () => {
+  $dtTexto.value = 'BIOMÉTRICO TARDE 13:00–14:00';
+  $dtTexto.focus();
+});
+
+$dtBioNoche.addEventListener('click', () => {
+  $dtTexto.value = 'BIOMÉTRICO NOCHE 19:00–20:00';
+  $dtTexto.focus();
 });
 
 $dtTextoGuardar.addEventListener('click', async () => {
