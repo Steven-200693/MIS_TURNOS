@@ -1,3 +1,4 @@
+import random
 from collections import defaultdict
 from datetime import date, datetime, time, timedelta
 
@@ -90,6 +91,13 @@ def festivos_colombia(anio):
         festivos[fecha] = nombre
 
     return festivos
+
+
+FESTIVOS_COLOMBIA_2027 = festivos_colombia(2027)
+FESTIVOS_COLOMBIA = {
+    **FESTIVOS_COLOMBIA_2026,
+    **FESTIVOS_COLOMBIA_2027,
+}
 
 
 def fecha_fin_vacaciones(fecha_inicio, dias_habiles=15):
@@ -300,7 +308,7 @@ def _dias_especiales_previos(empleados, fecha):
         inicio__isnull=False,
     ).only('empleado_id', 'fecha')
     for turno in turnos:
-        if turno.fecha.weekday() >= 5 or turno.fecha in FESTIVOS_COLOMBIA_2026:
+        if turno.fecha.weekday() >= 5 or turno.fecha in FESTIVOS_COLOMBIA:
             conteos[turno.empleado_id] += 1
     return conteos
 
@@ -310,7 +318,7 @@ def _festivos_trabajados_previos(empleados, fecha):
     if not empleados:
         return conteos
     fechas_festivas = [
-        festivo for festivo in FESTIVOS_COLOMBIA_2026
+        festivo for festivo in FESTIVOS_COLOMBIA
         if festivo < fecha
     ]
     turnos = Turno.objects.filter(
@@ -513,7 +521,7 @@ def _asignar_guardia_festiva(
                 novedad='',
             ).exclude(
                 fecha__in=[
-                    festivo for festivo in FESTIVOS_COLOMBIA_2026
+                    festivo for festivo in FESTIVOS_COLOMBIA
                     if lunes_de(fecha) <= festivo <= lunes_de(fecha) + timedelta(days=6)
                 ]
             ).order_by('fecha').first()
@@ -535,7 +543,7 @@ def _asignar_guardia_festiva(
         inicio_semana = lunes_de(fecha)
         fin_semana = inicio_semana + timedelta(days=6)
         festivos_semana = [
-            festivo for festivo in FESTIVOS_COLOMBIA_2026
+            festivo for festivo in FESTIVOS_COLOMBIA
             if inicio_semana <= festivo <= fin_semana
         ]
         descanso_regular = Turno.objects.filter(
@@ -595,8 +603,8 @@ def _asignar_guardia_festiva(
                 )
 
 
-def _asignaciones_fin_de_semana(lunes):
-    """Distribuye dos descansos y turnos de sábado presencial/domingo remoto."""
+def _asignaciones_fin_de_semana(lunes, descartar_manuales=False):
+    """Rota por historial con desempate aleatorio estable por semana."""
     supervisores = list(
         Empleado.objects.filter(
             activo=True, rol__nombre__iexact='Supervisor'
@@ -605,15 +613,176 @@ def _asignaciones_fin_de_semana(lunes):
     if len(supervisores) != 4:
         return {}, len(supervisores)
 
-    rotacion = ((0, 1), (2, 3), (1, 2), (3, 0))
-    semana_ancla = date(2000, 1, 3)
-    numero_semana = (lunes - semana_ancla).days // 7
-    indices_remotos = rotacion[numero_semana % len(rotacion)]
+    generador = random.Random(lunes.toordinal())
+
+    dias = _dias_de_semana(lunes)
+    bloqueos = _novedades_de_semana(dias)
+    turnos_manuales = {}
+    if not descartar_manuales:
+        turnos_manuales = {
+            (turno.empleado_id, (turno.fecha - lunes).days): turno
+            for turno in Turno.objects.filter(
+                empleado__in=supervisores,
+                fecha__in=(dias[5], dias[6]),
+                manual=True,
+            )
+        }
+
+    candidatos_por_dia = {}
+    for dia in (5, 6):
+        candidatos = []
+        manuales_trabajando = []
+        for indice, supervisor in enumerate(supervisores):
+            if (
+                supervisor.fecha_ingreso
+                and dias[dia] < supervisor.fecha_ingreso
+            ) or dia in bloqueos.get(supervisor.id, {}):
+                continue
+            turno_manual = turnos_manuales.get((supervisor.id, dia))
+            if (
+                turno_manual
+                and _turno_fin_semana_manual_valido(turno_manual, dia)
+            ):
+                if not turno_manual.descanso:
+                    manuales_trabajando.append(indice)
+                continue
+            candidatos.append(indice)
+        candidatos_por_dia[dia] = manuales_trabajando or candidatos
+
+    conteos_finde = defaultdict(int)
+    conteos_sabado = defaultdict(int)
+    conteos_domingo = defaultdict(int)
+    turnos_previos = Turno.objects.filter(
+        empleado__in=supervisores,
+        fecha__lt=lunes,
+        descanso=False,
+        novedad='',
+        inicio__isnull=False,
+    ).only('empleado_id', 'fecha')
+    for turno in turnos_previos:
+        dia = turno.fecha.weekday()
+        if dia not in (5, 6):
+            continue
+        conteos_finde[turno.empleado_id] += 1
+        if dia == 5:
+            conteos_sabado[turno.empleado_id] += 1
+        else:
+            conteos_domingo[turno.empleado_id] += 1
+
+    sabado_anterior = dias[5] - timedelta(days=7)
+    domingo_anterior = dias[6] - timedelta(days=7)
+    trabajos_sabado_anterior = list(Turno.objects.filter(
+        empleado__in=supervisores,
+        fecha=sabado_anterior,
+        descanso=False,
+        novedad='',
+        inicio__isnull=False,
+    ).values_list('empleado_id', flat=True))
+    trabajos_domingo_anterior = list(Turno.objects.filter(
+        empleado__in=supervisores,
+        fecha=domingo_anterior,
+        descanso=False,
+        novedad='',
+        inicio__isnull=False,
+    ).values_list('empleado_id', flat=True))
+    pareja_anterior = None
+    if (
+        len(trabajos_sabado_anterior) == 1
+        and len(trabajos_domingo_anterior) == 1
+        and trabajos_sabado_anterior[0] != trabajos_domingo_anterior[0]
+    ):
+        pareja_anterior = frozenset((
+            trabajos_sabado_anterior[0],
+            trabajos_domingo_anterior[0],
+        ))
+
+    opciones = []
+    for indice_sabado in candidatos_por_dia[5]:
+        supervisor_sabado = supervisores[indice_sabado]
+        for indice_domingo in candidatos_por_dia[6]:
+            supervisor_domingo = supervisores[indice_domingo]
+            if indice_sabado == indice_domingo:
+                continue
+            conteos_totales = [
+                conteos_finde[supervisor.id]
+                + int(supervisor.id in (
+                    supervisor_sabado.id, supervisor_domingo.id
+                ))
+                for supervisor in supervisores
+            ]
+            conteos_sabado_actualizados = [
+                conteos_sabado[supervisor.id]
+                + int(supervisor.id == supervisor_sabado.id)
+                for supervisor in supervisores
+            ]
+            conteos_domingo_actualizados = [
+                conteos_domingo[supervisor.id]
+                + int(supervisor.id == supervisor_domingo.id)
+                for supervisor in supervisores
+            ]
+            opciones.append((
+                (
+                    tuple(sorted(conteos_totales, reverse=True)),
+                    tuple(sorted(conteos_sabado_actualizados, reverse=True)),
+                    tuple(sorted(conteos_domingo_actualizados, reverse=True)),
+                ),
+                frozenset((supervisor_sabado.id, supervisor_domingo.id)),
+                indice_sabado,
+                indice_domingo,
+            ))
+    if opciones:
+        mejor_puntuacion = min(opcion[0] for opcion in opciones)
+        mejores_opciones = [
+            opcion for opcion in opciones
+            if opcion[0] == mejor_puntuacion
+        ]
+        if pareja_anterior is not None:
+            alternativas = [
+                opcion for opcion in mejores_opciones
+                if opcion[1] != pareja_anterior
+            ]
+            if alternativas:
+                mejores_opciones = alternativas
+        _, _, indice_sabado, indice_domingo = generador.choice(
+            mejores_opciones
+        )
+    else:
+        def elegir_candidato(dia, conteos_dia, excluir=None):
+            candidatos = [
+                indice for indice in candidatos_por_dia[dia]
+                if indice != excluir
+            ]
+            if not candidatos:
+                return None
+            menor_carga = min(
+                (
+                    conteos_finde[supervisores[indice].id],
+                    conteos_dia[supervisores[indice].id],
+                )
+                for indice in candidatos
+            )
+            mejores = [
+                indice for indice in candidatos
+                if (
+                    conteos_finde[supervisores[indice].id],
+                    conteos_dia[supervisores[indice].id],
+                ) == menor_carga
+            ]
+            return generador.choice(mejores)
+
+        indice_sabado = elegir_candidato(5, conteos_sabado)
+        indice_domingo = elegir_candidato(
+            6,
+            conteos_domingo,
+            excluir=indice_sabado,
+        )
 
     # El valor indica el día trabajado; None significa descanso ambos días.
     return {
         supervisor.id: (
-            5 + indices_remotos.index(indice) if indice in indices_remotos else None
+            5 if indice == indice_sabado
+            else 6 if indice == indice_domingo
+            else None
         )
         for indice, supervisor in enumerate(supervisores)
     }, 4
@@ -912,7 +1081,10 @@ def generar_semana(fecha, descartar_manuales=False):
     relevos_madrugada = []
     descansos_por_rol = {}
     bloqueos = _novedades_de_semana(dias)
-    asignaciones_fin_de_semana, total_supervisores = _asignaciones_fin_de_semana(lunes)
+    asignaciones_fin_de_semana, total_supervisores = _asignaciones_fin_de_semana(
+        lunes,
+        descartar_manuales=descartar_manuales,
+    )
     franjas_supervisores = _franjas_supervisores_sin_franja(lunes)
     asignaciones_tecnicos, roles_tecnicos_sin_franja, franjas_tecnicas_faltantes = (
         _asignaciones_tecnicos_sin_franja(lunes)
@@ -923,6 +1095,13 @@ def generar_semana(fecha, descartar_manuales=False):
             'La rotación de fin de semana requiere exactamente cuatro supervisores '
             'activos; se conservaron sus turnos habituales.'
         )
+    if politica_supervisores:
+        for dia, nombre in ((5, 'sábado'), (6, 'domingo')):
+            if dia not in asignaciones_fin_de_semana.values():
+                avisos.append(
+                    f"No hay supervisores disponibles para cubrir el {nombre} "
+                    f"{dias[dia].isoformat()}."
+                )
     if franjas_tecnicas_faltantes:
         avisos.append(
             'No se aplicó la distribución de técnicos sin franja: verifica que '
@@ -956,6 +1135,7 @@ def generar_semana(fecha, descartar_manuales=False):
 
     for franja in Franja.objects.select_related('rol'):
         es_turno_tecnico = franja.rol.nombre.casefold() in ('tecnico', 'técnico')
+        es_supervisor = franja.rol.nombre.casefold() == 'supervisor'
         etiqueta = f"{franja.rol.nombre} · {franja.nombre}"
         if franja.rol_id in roles_tecnicos_sin_franja:
             seleccion_empleados = Q(franja=franja) | Q(
@@ -1058,7 +1238,11 @@ def generar_semana(fecha, descartar_manuales=False):
                 max(0, (emp.fecha_ingreso - lunes).days)
                 if emp.fecha_ingreso else 0
             )
-            preferidos = DIAS_PERMITIDOS[emp.preferencia_descanso]
+            preferidos = (
+                DIAS_PERMITIDOS['FINDE']
+                if es_supervisor
+                else DIAS_PERMITIDOS[emp.preferencia_descanso]
+            )
             manuales_emp = {
                 dia for (empleado_id, dia) in turnos_manuales
                 if empleado_id == emp.id and dia >= primer_dia and dia not in bloq
@@ -1074,7 +1258,11 @@ def generar_semana(fecha, descartar_manuales=False):
                     d for d in preferidos
                     if d >= primer_dia and d not in bloq and d not in manuales_emp
                 ]
-                if not candidatos and emp.id not in trabajar_sin_descanso:
+                if (
+                    not candidatos
+                    and emp.id not in trabajar_sin_descanso
+                    and not es_supervisor
+                ):
                     candidatos = [
                         d for d in range(primer_dia, 7)
                         if d not in bloq and d not in manuales_emp
@@ -1241,7 +1429,7 @@ def generar_semana(fecha, descartar_manuales=False):
 
         if franja.rol.nombre.casefold() in ('tecnico', 'técnico'):
             for fecha_dia in dias:
-                if fecha_dia in FESTIVOS_COLOMBIA_2026:
+                if fecha_dia in FESTIVOS_COLOMBIA:
                     _asignar_guardia_festiva(
                         franja,
                         empleados,
@@ -1457,7 +1645,7 @@ def generar_semana(fecha, descartar_manuales=False):
         for d in range(7):
             if (
                 franja.rol.nombre.casefold() == 'supervisor'
-                and dias[d] in FESTIVOS_COLOMBIA_2026
+                and dias[d] in FESTIVOS_COLOMBIA
             ):
                 continue
             filtro_trabajo = {
@@ -1496,7 +1684,7 @@ def generar_semana(fecha, descartar_manuales=False):
         ).order_by('hora_inicio', 'id').first()
         if franja_supervisor:
             for fecha_dia in dias:
-                if fecha_dia in FESTIVOS_COLOMBIA_2026:
+                if fecha_dia in FESTIVOS_COLOMBIA:
                     _asignar_guardia_festiva(
                         franja_supervisor,
                         supervisores,
@@ -1794,7 +1982,7 @@ def cambiar_descansos(cambios, forzar=False):
         if reemplazar_permiso:
             _reemplazar_permiso_por_descanso(emp, nuevo.fecha)
         es_guardia_festiva = (
-            _es_supervisor(emp) and viejo.fecha in FESTIVOS_COLOMBIA_2026
+            _es_supervisor(emp) and viejo.fecha in FESTIVOS_COLOMBIA
         )
         entrada = datetime.combine(
             viejo.fecha,
@@ -1819,9 +2007,9 @@ def cambiar_descansos(cambios, forzar=False):
         nuevo.save(update_fields=[
             'descanso', 'inicio', 'fin', 'remoto', 'novedad', 'manual',
         ])
-        if viejo.fecha in FESTIVOS_COLOMBIA_2026 and _es_supervisor(emp):
+        if viejo.fecha in FESTIVOS_COLOMBIA and _es_supervisor(emp):
             preferencias_festivas[viejo.fecha] = emp
-        if nuevo.fecha in FESTIVOS_COLOMBIA_2026 and _es_supervisor(emp):
+        if nuevo.fecha in FESTIVOS_COLOMBIA and _es_supervisor(emp):
             supervisores_a_excluir[nuevo.fecha].add(emp.id)
 
     # Si algo no cuadra, el @transaction.atomic deshace todo
@@ -1887,7 +2075,7 @@ def agregar_descanso(empleado, fecha, forzar=False):
         'descanso', 'inicio', 'fin', 'remoto', 'novedad', 'manual',
         'trabajar_sin_descanso_semanal',
     ])
-    if _es_supervisor(empleado) and fecha in FESTIVOS_COLOMBIA_2026:
+    if _es_supervisor(empleado) and fecha in FESTIVOS_COLOMBIA:
         _asignar_guardia_festiva_supervisores(
             fecha,
             excluir=(empleado.id,),
@@ -1913,7 +2101,7 @@ def convertir_descanso_en_trabajo(empleado, fecha):
         raise CambioInvalido(f"{empleado.nombre} no tiene franja asignada.")
 
     es_supervisor = _es_supervisor(empleado)
-    es_guardia_festiva = es_supervisor and fecha in FESTIVOS_COLOMBIA_2026
+    es_guardia_festiva = es_supervisor and fecha in FESTIVOS_COLOMBIA
     es_turno_fin_de_semana_supervisor = (
         es_supervisor and fecha.weekday() in (5, 6)
     )
@@ -1967,7 +2155,7 @@ def cambiar_horario(empleado, fecha, inicio):
 
     es_supervisor = _es_supervisor(empleado)
     if es_supervisor and (
-        fecha in FESTIVOS_COLOMBIA_2026 or fecha.weekday() == 6
+        fecha in FESTIVOS_COLOMBIA or fecha.weekday() == 6
     ):
         turno.inicio = time(6)
         turno.fin = time(18)
@@ -2108,3 +2296,88 @@ def intercambiar_descansos(a, b, fecha, forzar=False):
         raise CambioInvalido("Las dos personas ya descansan el mismo día.")
 
     cambiar_descansos([(a, db), (b, da)], forzar=forzar)
+
+
+@transaction.atomic
+def intercambiar_turnos_dos_fechas_supervisores(a, b, fecha1, fecha2):
+    """Intercambia las asignaciones de dos supervisores en dos fechas de la semana."""
+    if a.pk == b.pk:
+        raise CambioInvalido("Elige a un supervisor distinto.")
+    if (
+        a.rol_id != b.rol_id
+        or not _es_supervisor(a)
+        or not _es_supervisor(b)
+    ):
+        raise CambioInvalido(
+            "Solo se pueden intercambiar turnos entre supervisores."
+        )
+    if fecha1 == fecha2:
+        raise CambioInvalido("Elige dos fechas diferentes.")
+    if lunes_de(fecha1) != lunes_de(fecha2):
+        raise CambioInvalido(
+            "Las dos fechas deben pertenecer a la misma semana."
+        )
+
+    turnos = {
+        (turno.empleado_id, turno.fecha): turno
+        for turno in Turno.objects.filter(
+            empleado__in=(a, b),
+            fecha__in=(fecha1, fecha2),
+        ).select_related('franja')
+    }
+    esperados = {
+        (a.pk, fecha1), (a.pk, fecha2),
+        (b.pk, fecha1), (b.pk, fecha2),
+    }
+    if set(turnos) != esperados:
+        raise CambioInvalido(
+            "Genera los turnos de la semana antes de intercambiar."
+        )
+
+    for turno in turnos.values():
+        fecha = turno.fecha
+        if turno.novedad:
+            tipo = dict(Novedad.TIPOS).get(turno.novedad, turno.novedad)
+            raise CambioInvalido(
+                f"No se puede intercambiar: {turno.empleado.nombre} tiene "
+                f"una novedad ({tipo}) el {fecha.isoformat()}."
+            )
+        if fecha in FESTIVOS_COLOMBIA:
+            turno_valido = (
+                turno.descanso
+                and turno.inicio is None
+                and turno.fin is None
+                and not turno.remoto
+            ) or (
+                not turno.descanso
+                and turno.inicio == time(6)
+                and turno.fin == time(18)
+                and turno.remoto
+            )
+        elif fecha.weekday() in (5, 6):
+            turno_valido = _turno_fin_semana_intercambiable(
+                turno, fecha.weekday()
+            )
+        else:
+            turno_valido = turno.descanso or (
+                turno.inicio is not None and turno.fin is not None
+            )
+        if not turno_valido:
+            raise CambioInvalido(
+                f"No se puede intercambiar el turno de "
+                f"{turno.empleado.nombre} el {fecha.isoformat()}."
+            )
+
+    campos = ('franja_id', 'descanso', 'inicio', 'fin', 'remoto')
+    for fecha in (fecha1, fecha2):
+        turno_a = turnos[(a.pk, fecha)]
+        turno_b = turnos[(b.pk, fecha)]
+        for campo in campos:
+            valor_a = getattr(turno_a, campo)
+            setattr(turno_a, campo, getattr(turno_b, campo))
+            setattr(turno_b, campo, valor_a)
+        turno_a.manual = True
+        turno_b.manual = True
+        campos_actualizar = [*campos, 'manual']
+        turno_a.save(update_fields=campos_actualizar)
+        turno_b.save(update_fields=campos_actualizar)

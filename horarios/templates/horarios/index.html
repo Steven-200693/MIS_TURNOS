@@ -112,7 +112,7 @@
 
     <!-- Ayuda según el tipo de usuario -->
     {% if es_admin %}
-      <p class="text-sm text-slate-600 mb-3">Haz clic en una casilla para editarla. En supervisores, puedes cambiar el horario semanal y, desde sábado o domingo, asignar manualmente un descanso eligiendo quién cubrirá el turno de 12 horas, o intercambiar turnos.</p>
+      <p class="text-sm text-slate-600 mb-3">Haz clic en una casilla para editarla. En supervisores puedes intercambiar las asignaciones de dos fechas con otro supervisor; los turnos de fin de semana también se pueden ajustar manualmente.</p>
     {% else %}
       <p class="text-sm bg-sky-100 text-sky-800 rounded px-3 py-2 mb-3">
         Estás en modo lectura. Para editar o generar turnos,
@@ -245,6 +245,26 @@
         </button>
       </div>
 
+      <div id="dt-intercambio-supervisor" class="hidden mb-4 p-3 rounded bg-slate-50">
+        <label for="dt-supervisor-turnos-companero" class="block text-sm font-medium mb-1">
+          Intercambiar turnos con otro supervisor en dos fechas
+        </label>
+        <select id="dt-supervisor-turnos-companero"
+                class="w-full border border-slate-300 rounded px-3 py-2 bg-white mb-2"></select>
+        <label for="dt-supervisor-turnos-fecha" class="block text-sm font-medium mb-1">
+          Segunda fecha de intercambio
+        </label>
+        <select id="dt-supervisor-turnos-fecha"
+                class="w-full border border-slate-300 rounded px-3 py-2 bg-white mb-2"></select>
+        <p id="dt-supervisor-turnos-ayuda" class="text-xs text-slate-500 mb-2">
+          Se intercambiarán trabajo, descanso y horario en ambas fechas. No se modifican las novedades.
+        </p>
+        <button id="dt-supervisor-turnos-btn" type="button"
+                class="px-3 py-2 bg-indigo-600 text-white rounded hover:bg-indigo-700 text-sm">
+          Intercambiar fechas
+        </button>
+      </div>
+
       <div id="dt-franja-semanal" class="hidden mb-4 p-3 rounded bg-slate-50">
         <label for="dt-franja-select" class="block text-sm font-medium mb-1">
           Cambiar franja durante toda esta semana
@@ -302,7 +322,7 @@
     </div>
   </dialog>
 
-  <script src="{% static 'horarios/js/app.js' %}?v=20261222-dashboard-recomendaciones"></script>
+  <script src="{% static 'horarios/js/app.js' %}?v=20261222-intercambio-supervisores-dos-fechas"></script>
 </body>
 </html>
 

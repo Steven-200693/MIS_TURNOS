@@ -416,13 +416,19 @@ class LimpiarSemanaTests(TestCase):
             {'2026-12-08': 'Inmaculada Concepción'},
         )
 
-    def test_api_semana_no_muestra_festivos_fuera_del_calendario_2026(self):
+    def test_api_semana_indica_festivos_colombianos_de_2027(self):
         respuesta = self.client.get(
             '/api/semana/', {'fecha': '2027-12-08'}
         )
 
         self.assertEqual(respuesta.status_code, 200)
-        self.assertEqual(respuesta.json()['festivos'], [])
+        self.assertEqual(
+            respuesta.json()['festivos'],
+            [{
+                'fecha': '2027-12-08',
+                'nombre': 'Inmaculada Concepción',
+            }],
+        )
 
     def test_exporta_excel_con_turnos_y_dias_de_descanso(self):
         generar_semana(self.lunes)
@@ -694,8 +700,29 @@ class VacacionesDiasHabilesTests(TestCase):
             fecha_fin_vacaciones(date(2026, 12, 24)),
             date(2027, 1, 13),
         )
-        festivos_2027 = festivos_colombia(2027)
-        self.assertEqual(festivos_2027[date(2027, 1, 11)], 'Día de los Reyes Magos')
+        self.assertEqual(
+            festivos_colombia(2027),
+            {
+                date(2027, 1, 1): 'Año Nuevo',
+                date(2027, 1, 11): 'Día de los Reyes Magos',
+                date(2027, 3, 22): 'Día de San José',
+                date(2027, 3, 25): 'Jueves Santo',
+                date(2027, 3, 26): 'Viernes Santo',
+                date(2027, 5, 1): 'Día del Trabajo',
+                date(2027, 5, 10): 'Ascensión del Señor',
+                date(2027, 5, 31): 'Corpus Christi',
+                date(2027, 6, 7): 'Sagrado Corazón de Jesús',
+                date(2027, 7, 5): 'San Pedro y San Pablo',
+                date(2027, 7, 20): 'Día de la Independencia',
+                date(2027, 8, 7): 'Batalla de Boyacá',
+                date(2027, 8, 16): 'Asunción de la Virgen',
+                date(2027, 10, 18): 'Día de la Raza',
+                date(2027, 11, 1): 'Día de Todos los Santos',
+                date(2027, 11, 15): 'Independencia de Cartagena',
+                date(2027, 12, 8): 'Inmaculada Concepción',
+                date(2027, 12, 25): 'Navidad',
+            },
+        )
 
     def test_permite_cantidad_manual_de_dias_habiles(self):
         respuesta = self.client.get(
@@ -785,6 +812,78 @@ class RotacionFinDeSemanaSupervisoresTests(TestCase):
                 remoto=True,
             ).count(),
             1,
+        )
+
+    def test_ano_nuevo_2027_se_aplica_al_generar_y_se_muestra_en_la_semana(self):
+        festivo = date(2027, 1, 1)
+
+        generar_semana(festivo)
+
+        turnos = [
+            Turno.objects.get(empleado=supervisor, fecha=festivo)
+            for supervisor in self.supervisores
+        ]
+        trabajando = [turno for turno in turnos if not turno.descanso]
+        self.assertEqual(len(trabajando), 1)
+        self.assertEqual(trabajando[0].inicio.isoformat(), '06:00:00')
+        self.assertEqual(trabajando[0].fin.isoformat(), '18:00:00')
+        self.assertTrue(trabajando[0].remoto)
+
+        respuesta = self.client.get('/api/semana/', {'fecha': festivo.isoformat()})
+        self.assertEqual(respuesta.status_code, 200)
+        self.assertIn(
+            {'fecha': festivo.isoformat(), 'nombre': 'Año Nuevo'},
+            respuesta.json()['festivos'],
+        )
+
+    def test_supervisor_no_recibe_descanso_entre_semana_si_su_finde_tiene_vacaciones(self):
+        supervisor = self.supervisores[0]
+        supervisor.preferencia_descanso = 'CUALQUIERA'
+        supervisor.save(update_fields=['preferencia_descanso'])
+        Novedad.objects.create(
+            empleado=supervisor,
+            tipo='VACACIONES',
+            fecha_inicio=self.lunes + timedelta(days=1),
+            fecha_fin=self.lunes + timedelta(days=6),
+        )
+
+        generar_semana(self.lunes)
+
+        lunes = Turno.objects.get(empleado=supervisor, fecha=self.lunes)
+        self.assertFalse(lunes.descanso)
+        self.assertEqual(
+            lunes.inicio.strftime('%H:%M'),
+            supervisor.franja.hora_inicio,
+        )
+
+    def test_sabado_cambia_al_siguiente_supervisor_disponible_si_el_relevo_tiene_vacaciones(self):
+        asignaciones, _ = _asignaciones_fin_de_semana(self.lunes)
+        supervisor_no_disponible = next(
+            supervisor
+            for supervisor in self.supervisores
+            if asignaciones[supervisor.id] == 5
+        )
+        sabado = self.lunes + timedelta(days=5)
+        Novedad.objects.create(
+            empleado=supervisor_no_disponible,
+            tipo='VACACIONES',
+            fecha_inicio=sabado,
+            fecha_fin=sabado,
+        )
+
+        generar_semana(self.lunes)
+
+        turnos_sabado = Turno.objects.filter(
+            empleado__in=self.supervisores,
+            fecha=sabado,
+            descanso=False,
+            inicio__isnull=False,
+            novedad='',
+        )
+        self.assertEqual(turnos_sabado.count(), 1)
+        self.assertNotEqual(
+            turnos_sabado.get().empleado_id,
+            supervisor_no_disponible.id,
         )
 
     def test_admin_convierte_descanso_de_supervisor_en_turno_de_fin_de_semana_de_12_horas(self):
@@ -1126,6 +1225,182 @@ class RotacionFinDeSemanaSupervisoresTests(TestCase):
             self.assertEqual(trabajando_domingo[0].fin.isoformat(), '18:00:00')
             self.assertTrue(trabajando_domingo[0].remoto)
 
+    def test_intercambia_asignaciones_de_dos_fechas_laborales_entre_supervisores(self):
+        admin = User.objects.create_user(
+            username='admin-intercambio-dos-fechas',
+            password='password',
+            is_staff=True,
+        )
+        self.client.force_login(admin)
+        generar_semana(self.lunes)
+        supervisor_a, supervisor_b = self.supervisores[:2]
+        fecha_uno = self.lunes
+        fecha_dos = self.lunes + timedelta(days=1)
+        Turno.objects.filter(
+            empleado=supervisor_a, fecha=fecha_uno
+        ).update(
+            descanso=True,
+            inicio=None,
+            fin=None,
+            remoto=False,
+            manual=True,
+        )
+        Turno.objects.filter(
+            empleado=supervisor_b, fecha=fecha_dos
+        ).update(
+            descanso=True,
+            inicio=None,
+            fin=None,
+            remoto=False,
+            manual=True,
+        )
+
+        respuesta = self.client.post(
+            '/api/supervisores/turnos/intercambiar/',
+            data={
+                'empleado_id': supervisor_a.id,
+                'companero_id': supervisor_b.id,
+                'fecha1': fecha_uno.isoformat(),
+                'fecha2': fecha_dos.isoformat(),
+            },
+            content_type='application/json',
+        )
+
+        self.assertEqual(respuesta.status_code, 200, respuesta.content)
+        for regenerar in (False, True):
+            if regenerar:
+                generar_semana(self.lunes)
+            turno_a_uno = Turno.objects.get(
+                empleado=supervisor_a, fecha=fecha_uno
+            )
+            turno_b_uno = Turno.objects.get(
+                empleado=supervisor_b, fecha=fecha_uno
+            )
+            turno_a_dos = Turno.objects.get(
+                empleado=supervisor_a, fecha=fecha_dos
+            )
+            turno_b_dos = Turno.objects.get(
+                empleado=supervisor_b, fecha=fecha_dos
+            )
+            self.assertFalse(turno_a_uno.descanso)
+            self.assertTrue(turno_b_uno.descanso)
+            self.assertTrue(turno_a_dos.descanso)
+            self.assertFalse(turno_b_dos.descanso)
+            self.assertTrue(all(
+                turno.manual
+                for turno in (
+                    turno_a_uno, turno_b_uno, turno_a_dos, turno_b_dos
+                )
+            ))
+
+    def test_intercambio_dos_fechas_de_fin_de_semana_conserva_cobertura(self):
+        admin = User.objects.create_user(
+            username='admin-intercambio-fin-semana',
+            password='password',
+            is_staff=True,
+        )
+        self.client.force_login(admin)
+        generar_semana(self.lunes)
+        sabado = self.lunes + timedelta(days=5)
+        domingo = self.lunes + timedelta(days=6)
+        supervisor_sabado = Turno.objects.get(
+            empleado__in=self.supervisores,
+            fecha=sabado,
+            descanso=False,
+        ).empleado
+        supervisor_domingo = Turno.objects.get(
+            empleado__in=self.supervisores,
+            fecha=domingo,
+            descanso=False,
+        ).empleado
+
+        respuesta = self.client.post(
+            '/api/supervisores/turnos/intercambiar/',
+            data={
+                'empleado_id': supervisor_sabado.id,
+                'companero_id': supervisor_domingo.id,
+                'fecha1': sabado.isoformat(),
+                'fecha2': domingo.isoformat(),
+            },
+            content_type='application/json',
+        )
+
+        self.assertEqual(respuesta.status_code, 200, respuesta.content)
+        for regenerar in (False, True):
+            if regenerar:
+                generar_semana(self.lunes)
+            turno_sabado = Turno.objects.get(
+                fecha=sabado,
+                empleado__in=self.supervisores,
+                descanso=False,
+            )
+            turno_domingo = Turno.objects.get(
+                fecha=domingo,
+                empleado__in=self.supervisores,
+                descanso=False,
+            )
+            self.assertEqual(turno_sabado.empleado_id, supervisor_domingo.id)
+            self.assertEqual(turno_domingo.empleado_id, supervisor_sabado.id)
+            self.assertFalse(turno_sabado.remoto)
+            self.assertTrue(turno_domingo.remoto)
+            self.assertEqual(turno_sabado.inicio, time(6))
+            self.assertEqual(turno_domingo.inicio, time(6))
+
+    def test_intercambio_con_festivo_conserva_guardia_remota_y_persiste(self):
+        admin = User.objects.create_user(
+            username='admin-intercambio-festivo',
+            password='password',
+            is_staff=True,
+        )
+        self.client.force_login(admin)
+        festivo = date(2027, 1, 1)
+        fecha_laboral = date(2026, 12, 31)
+        generar_semana(festivo)
+        guardia = Turno.objects.get(
+            empleado__in=self.supervisores,
+            fecha=festivo,
+            descanso=False,
+        ).empleado
+        supervisor_libre = next(
+            supervisor
+            for supervisor in self.supervisores
+            if Turno.objects.get(
+                empleado=supervisor, fecha=festivo
+            ).descanso
+        )
+
+        respuesta = self.client.post(
+            '/api/supervisores/turnos/intercambiar/',
+            data={
+                'empleado_id': guardia.id,
+                'companero_id': supervisor_libre.id,
+                'fecha1': festivo.isoformat(),
+                'fecha2': fecha_laboral.isoformat(),
+            },
+            content_type='application/json',
+        )
+
+        self.assertEqual(respuesta.status_code, 200, respuesta.content)
+        for regenerar in (False, True):
+            if regenerar:
+                generar_semana(festivo)
+            turno_guardia = Turno.objects.get(
+                empleado=supervisor_libre,
+                fecha=festivo,
+            )
+            self.assertFalse(turno_guardia.descanso)
+            self.assertEqual(turno_guardia.inicio, time(6))
+            self.assertEqual(turno_guardia.fin, time(18))
+            self.assertTrue(turno_guardia.remoto)
+            self.assertEqual(
+                Turno.objects.filter(
+                    empleado__in=self.supervisores,
+                    fecha=festivo,
+                    descanso=False,
+                ).count(),
+                1,
+            )
+
     def test_intercambio_rechaza_supervisor_con_novedad(self):
         admin = User.objects.create_user(
             username='admin-novedad', password='password', is_staff=True
@@ -1328,6 +1603,151 @@ class RotacionFinDeSemanaSupervisoresTests(TestCase):
             self.assertEqual(len(dias_trabajados_fin_de_semana[empleado.id]), 2)
             self.assertEqual(set(dias_trabajados_fin_de_semana[empleado.id]), {5, 6})
             self.assertEqual(fines_de_semana_libres[empleado.id], 2)
+
+    def test_parejas_de_fin_de_semana_rotan_y_se_estabilizan_al_regenerar(self):
+        parejas = []
+        for numero_semana in range(4):
+            lunes = self.lunes + timedelta(days=7 * numero_semana)
+            sabado, domingo = lunes + timedelta(days=5), lunes + timedelta(days=6)
+            generar_semana(lunes)
+            pareja = frozenset(
+                Turno.objects.get(
+                    empleado__in=self.supervisores,
+                    fecha=fecha,
+                    descanso=False,
+                ).empleado_id
+                for fecha in (sabado, domingo)
+            )
+            parejas.append(pareja)
+
+            generar_semana(lunes)
+
+            pareja_regenerada = frozenset(
+                Turno.objects.get(
+                    empleado__in=self.supervisores,
+                    fecha=fecha,
+                    descanso=False,
+                ).empleado_id
+                for fecha in (sabado, domingo)
+            )
+            self.assertEqual(pareja_regenerada, pareja)
+
+        for anterior, actual in zip(parejas, parejas[1:]):
+            self.assertNotEqual(actual, anterior)
+
+    def test_fin_de_semana_se_asigna_a_quienes_menos_han_trabajado_historicamente(self):
+        fechas_previas = (
+            self.lunes - timedelta(days=16),
+            self.lunes - timedelta(days=9),
+            self.lunes - timedelta(days=2),
+        )
+        for supervisor in self.supervisores[:2]:
+            for fecha in fechas_previas[1:]:
+                Turno.objects.create(
+                    empleado=supervisor,
+                    franja=supervisor.franja,
+                    fecha=fecha,
+                    inicio=time(6),
+                    fin=time(18),
+                )
+        Turno.objects.create(
+            empleado=self.supervisores[2],
+            franja=self.supervisores[2].franja,
+            fecha=fechas_previas[0],
+            inicio=time(6),
+            fin=time(18),
+        )
+
+        generar_semana(self.lunes)
+
+        sabado, domingo = self.lunes + timedelta(days=5), self.lunes + timedelta(days=6)
+        asignados = {
+            turno.empleado_id
+            for turno in Turno.objects.filter(
+                empleado__in=self.supervisores,
+                fecha__in=(sabado, domingo),
+                descanso=False,
+                inicio__isnull=False,
+            )
+        }
+        self.assertEqual(asignados, {
+            self.supervisores[2].id,
+            self.supervisores[3].id,
+        })
+
+    def test_sabado_y_domingo_equilibran_su_historial_por_separado(self):
+        sabado_previo = self.lunes - timedelta(days=2)
+        domingo_previo = self.lunes - timedelta(days=1)
+        for supervisor in self.supervisores[:2]:
+            Turno.objects.create(
+                empleado=supervisor,
+                franja=supervisor.franja,
+                fecha=sabado_previo,
+                inicio=time(6),
+                fin=time(18),
+            )
+        for supervisor in self.supervisores[2:]:
+            Turno.objects.create(
+                empleado=supervisor,
+                franja=supervisor.franja,
+                fecha=domingo_previo,
+                inicio=time(6),
+                fin=time(18),
+                remoto=True,
+            )
+
+        generar_semana(self.lunes)
+
+        sabado, domingo = self.lunes + timedelta(days=5), self.lunes + timedelta(days=6)
+        asignado_sabado = Turno.objects.get(
+            empleado__in=self.supervisores,
+            fecha=sabado,
+            descanso=False,
+        )
+        asignado_domingo = Turno.objects.get(
+            empleado__in=self.supervisores,
+            fecha=domingo,
+            descanso=False,
+        )
+        self.assertIn(
+            asignado_sabado.empleado_id,
+            {self.supervisores[2].id, self.supervisores[3].id},
+        )
+        self.assertIn(
+            asignado_domingo.empleado_id,
+            {self.supervisores[0].id, self.supervisores[1].id},
+        )
+
+    def test_festivo_se_asigna_a_quien_menos_festivos_tiene_en_su_historial(self):
+        festivo = date(2026, 11, 2)
+        fechas_previas = sorted(
+            fecha for fecha in FESTIVOS_COLOMBIA_2026 if fecha < festivo
+        )[-3:]
+        for supervisor, fecha in (
+            (self.supervisores[0], fechas_previas[0]),
+            (self.supervisores[0], fechas_previas[1]),
+            (self.supervisores[1], fechas_previas[2]),
+        ):
+            Turno.objects.create(
+                empleado=supervisor,
+                franja=supervisor.franja,
+                fecha=fecha,
+                inicio=time(6),
+                fin=time(18),
+                remoto=True,
+            )
+
+        generar_semana(festivo)
+
+        guardia = Turno.objects.get(
+            empleado__in=self.supervisores,
+            fecha=festivo,
+            descanso=False,
+        )
+        self.assertIn(
+            guardia.empleado_id,
+            {self.supervisores[2].id, self.supervisores[3].id},
+        )
 
     def test_supervisores_conservan_su_franja_configurada_cada_semana(self):
         for numero_semana in range(4):

@@ -22,12 +22,12 @@ from .exportacion import (
     rango_periodo_15_a_15,
 )
 from .servicios import (
-    FESTIVOS_COLOMBIA_2026, CambioInvalido, CoberturaInsuficiente,
+    FESTIVOS_COLOMBIA, CambioInvalido, CoberturaInsuficiente,
     agregar_descanso, cambiar_descansos, cambiar_franja_semanal,
     cambiar_horario, convertir_descanso_en_trabajo, fecha_fin_vacaciones,
     _asignaciones_fin_de_semana, distribucion_tecnicos_semana, generar_semana,
     intercambiar_descansos, intercambiar_fin_de_semana_supervisores, lunes_de,
-    regenerar_rango,
+    intercambiar_turnos_dos_fechas_supervisores, regenerar_rango,
 )
 
 
@@ -123,7 +123,7 @@ def api_semana(request):
                 turno = turnos.get(dia.isoformat(), {})
                 if turno.get('novedad'):
                     continue
-                if dia in FESTIVOS_COLOMBIA_2026:
+                if dia in FESTIVOS_COLOMBIA:
                     if (
                         not turno.get('descanso')
                         and turno.get('inicio')
@@ -165,7 +165,7 @@ def api_semana(request):
         'dias': [d.isoformat() for d in dias],
         'festivos': [
             {'fecha': dia.isoformat(), 'nombre': nombre}
-            for dia, nombre in FESTIVOS_COLOMBIA_2026.items()
+            for dia, nombre in FESTIVOS_COLOMBIA.items()
             if dia in dias
         ],
         'empleados': empleados,
@@ -252,11 +252,11 @@ def api_dashboard_descansos(request):
         sabados = {fecha for fecha in dias_descanso if fecha.weekday() == 5}
         domingos = {fecha for fecha in dias_descanso if fecha.weekday() == 6}
         festivos_descanso = sorted(
-            fecha.isoformat() for fecha in FESTIVOS_COLOMBIA_2026
+            fecha.isoformat() for fecha in FESTIVOS_COLOMBIA
             if fecha in dias_descanso
         )
         festivos_trabajados = sorted(
-            fecha.isoformat() for fecha in FESTIVOS_COLOMBIA_2026
+            fecha.isoformat() for fecha in FESTIVOS_COLOMBIA
             if fecha in trabajados[empleado.id]
         )
         fines_de_semana_observados = {
@@ -476,7 +476,7 @@ def api_exportar_semana_excel(request):
         nombre_dia = (
             'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb', 'Dom'
         )[dia.weekday()]
-        festivo = FESTIVOS_COLOMBIA_2026.get(dia)
+        festivo = FESTIVOS_COLOMBIA.get(dia)
         encabezados.append(
             f'{nombre_dia} {dia:%d/%m}' + (f' · {festivo}' if festivo else '')
         )
@@ -1335,6 +1335,25 @@ def api_supervisor_fin_de_semana_intercambiar(request):
         )
     return _respuesta_cambio(
         lambda: intercambiar_fin_de_semana_supervisores(a, b, fecha)
+    )
+
+
+@require_POST
+@solo_staff
+def api_supervisor_turnos_intercambiar(request):
+    datos = _leer_json(request) or {}
+    a = _buscar_empleado(datos.get('empleado_id'))
+    b = _buscar_empleado(datos.get('companero_id'))
+    fecha1 = _fecha_estricta(datos.get('fecha1'))
+    fecha2 = _fecha_estricta(datos.get('fecha2'))
+    if a is None or b is None or fecha1 is None or fecha2 is None:
+        return JsonResponse(
+            {'error': 'Faltan datos: supervisores o fechas.'}, status=400
+        )
+    return _respuesta_cambio(
+        lambda: intercambiar_turnos_dos_fechas_supervisores(
+            a, b, fecha1, fecha2
+        )
     )
 
 

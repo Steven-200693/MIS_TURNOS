@@ -1303,6 +1303,11 @@ const $dtDescansoTrabajarBtn = document.getElementById('dt-descanso-trabajar-btn
 const $dtCambio = document.getElementById('dt-cambio');
 const $dtCompanero = document.getElementById('dt-companero');
 const $dtCambioBtn = document.getElementById('dt-cambio-btn');
+const $dtIntercambioSupervisor = document.getElementById('dt-intercambio-supervisor');
+const $dtSupervisorTurnosCompanero = document.getElementById('dt-supervisor-turnos-companero');
+const $dtSupervisorTurnosFecha = document.getElementById('dt-supervisor-turnos-fecha');
+const $dtSupervisorTurnosAyuda = document.getElementById('dt-supervisor-turnos-ayuda');
+const $dtSupervisorTurnosBtn = document.getElementById('dt-supervisor-turnos-btn');
 const $dtFranjaSemanal = document.getElementById('dt-franja-semanal');
 const $dtFranjaSelect = document.getElementById('dt-franja-select');
 const $dtFranjaBtn = document.getElementById('dt-franja-btn');
@@ -1321,6 +1326,44 @@ const $dtForzarBtn = document.getElementById('dt-forzar-btn');
 
 let contexto = null;     // { emp, dia } de la casilla tocada
 let reintentar = null;   // función que repite el cambio con forzar = true
+
+function actualizarFechasIntercambioSupervisor() {
+  if (!contexto || !datosSemana) return false;
+
+  const companeroId = Number($dtSupervisorTurnosCompanero.value);
+  const companero = datosSemana.empleados.find(persona => persona.id === companeroId);
+  $dtSupervisorTurnosFecha.replaceChildren();
+
+  const fechas = (datosSemana.dias || []).filter(fecha => {
+    const turnoActual = contexto.emp.turnos[fecha];
+    const turnoCompanero = companero && companero.turnos[fecha];
+    return fecha !== contexto.dia
+      && Boolean(turnoActual)
+      && Boolean(turnoCompanero)
+      && !turnoActual.novedad
+      && !turnoCompanero.novedad;
+  });
+
+  if (!fechas.length) {
+    $dtSupervisorTurnosFecha.add(new Option('No hay otra fecha disponible', ''));
+    $dtSupervisorTurnosBtn.disabled = true;
+    $dtSupervisorTurnosAyuda.textContent =
+      'Ambos supervisores necesitan tener turno y no tener novedades en las dos fechas.';
+    return false;
+  }
+
+  fechas.forEach(fecha => {
+    const valor = desdeTexto(fecha);
+    $dtSupervisorTurnosFecha.add(new Option(
+      `${nombreDia(fecha)} ${valor.getDate()} ${MESES[valor.getMonth()]}`,
+      fecha,
+    ));
+  });
+  $dtSupervisorTurnosBtn.disabled = false;
+  $dtSupervisorTurnosAyuda.textContent =
+    'Se intercambiarán trabajo, descanso y horario en ambas fechas. No se modifican las novedades.';
+  return true;
+}
 
 function abrirEdicion(emp, dia) {
   const turno = emp.turnos[dia] || {};
@@ -1434,8 +1477,38 @@ function abrirEdicion(emp, dia) {
   const hayCompaneros = companeros.length > 0 && actual !== null;
   $dtCambio.classList.toggle(
     'hidden',
-    !semanaCompleta || usaIntercambioFinSemana || !hayCompaneros
+    !semanaCompleta || esSupervisor || usaIntercambioFinSemana || !hayCompaneros
   );
+
+  const supervisoresIntercambiables = esSupervisor && !turno.novedad
+    ? datosSemana.empleados.filter(persona =>
+      persona.id !== emp.id
+      && persona.rol.toLowerCase() === 'supervisor'
+      && persona.turnos[dia]
+      && !persona.turnos[dia].novedad
+      && datosSemana.dias.some(fecha =>
+        fecha !== dia
+        && emp.turnos[fecha]
+        && persona.turnos[fecha]
+        && !emp.turnos[fecha].novedad
+        && !persona.turnos[fecha].novedad
+      )
+    )
+    : [];
+  $dtSupervisorTurnosCompanero.replaceChildren();
+  supervisoresIntercambiables.forEach(persona => {
+    $dtSupervisorTurnosCompanero.add(new Option(
+      `${persona.nombre} · ${persona.franja || 'sin franja'}`,
+      persona.id,
+    ));
+  });
+  $dtIntercambioSupervisor.classList.toggle(
+    'hidden',
+    !semanaCompleta || !esSupervisor || !supervisoresIntercambiables.length,
+  );
+  const hayIntercambioSupervisor =
+    !$dtIntercambioSupervisor.classList.contains('hidden')
+    && actualizarFechasIntercambioSupervisor();
 
   const estadoFinDeSemana = persona => {
     const sabado = persona.turnos[datosSemana.dias[5]];
@@ -1532,6 +1605,7 @@ function abrirEdicion(emp, dia) {
   } else if (
     !puedeMover && !puedeAgregarDescanso && !puedeConvertirDescanso
     && !hayCompaneros && !puedeEditarHorario
+    && !hayIntercambioSupervisor
     && !(usaIntercambioFinSemana && supervisores.length > 0)
     && !(puedeCambiarFranja && franjasDisponibles.length > 1)
   ) {
@@ -1606,6 +1680,24 @@ $dtCambioBtn.addEventListener('click', () => {
     empleado_id: contexto.emp.id,
     companero_id: Number($dtCompanero.value),
     fecha: contexto.dia,
+  });
+});
+
+$dtSupervisorTurnosCompanero.addEventListener(
+  'change',
+  actualizarFechasIntercambioSupervisor,
+);
+
+$dtSupervisorTurnosBtn.addEventListener('click', () => {
+  if (!contexto || !$dtSupervisorTurnosFecha.value) {
+    $dtError.textContent = 'Elige una segunda fecha para intercambiar.';
+    return;
+  }
+  ejecutarCambio('/api/supervisores/turnos/intercambiar/', {
+    empleado_id: contexto.emp.id,
+    companero_id: Number($dtSupervisorTurnosCompanero.value),
+    fecha1: contexto.dia,
+    fecha2: $dtSupervisorTurnosFecha.value,
   });
 });
 

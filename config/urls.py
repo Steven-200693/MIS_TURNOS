@@ -83,6 +83,11 @@ urlpatterns = [
         views.api_supervisor_fin_de_semana_intercambiar,
         name='api_supervisor_fin_de_semana_intercambiar',
     ),
+    path(
+        'api/supervisores/turnos/intercambiar/',
+        views.api_supervisor_turnos_intercambiar,
+        name='api_supervisor_turnos_intercambiar',
+    ),
     path('api/turnos/horario/', views.api_turno_horario, name='api_turno_horario'),
     path('api/turnos/texto/', views.api_turno_texto, name='api_turno_texto'),
     path(
