@@ -540,78 +540,164 @@ function mostrarError(texto) {
 }
 
 function tablaDescansos(rol, filas, resumen) {
-  const seccion = el('div', 'mb-5 last:mb-0');
+  const seccion = el('div', 'mb-5 last:mb-0 rounded-xl border border-slate-200 overflow-hidden');
   const promedio = resumen?.promedio_descansos_fin_semana ?? 0;
   const promedioCompletos = resumen?.promedio_fines_semana_completos ?? 0;
   const promedioFestivos = resumen?.promedio_festivos_descanso ?? 0;
   const promedioFestivosTrabajados = resumen?.promedio_festivos_trabajados ?? 0;
-  seccion.appendChild(el(
-    'h3',
-    'font-semibold mb-1',
-    `${rol} · promedio ${promedio} día(s) de descanso en fin de semana, ${promedioCompletos} fin(es) de semana completo(s), ${promedioFestivosTrabajados} festivo(s) trabajado(s) y ${promedioFestivos} festivo(s) descansado(s) por persona`,
+  const encabezado = el('div', 'bg-slate-800 text-white px-4 py-3');
+  encabezado.appendChild(el('div', 'flex flex-wrap items-center justify-between gap-2'));
+  encabezado.firstElementChild.appendChild(el('h3', 'font-bold', rol));
+  encabezado.firstElementChild.appendChild(el(
+    'span',
+    'text-xs rounded-full bg-white/10 px-2 py-1',
+    `${filas.length} persona${filas.length === 1 ? '' : 's'}`,
   ));
-  const contenedor = el('div', 'overflow-x-auto');
-  const tabla = el('table', 'min-w-full text-sm border-collapse');
-  const filaTitulo = el('tr', 'bg-slate-100 text-left');
-  [
-    'Empleado',
-    'Descansos totales',
-    'Sábados',
-    'Domingos',
-    'Festivos trabajados',
-    'Festivos descansados',
-    'Días fin de semana',
-    'Fines de semana completos',
-    'Fines de semana registrados',
-  ].forEach(texto => filaTitulo.appendChild(
-    el('th', 'p-2 border-b border-slate-200 whitespace-nowrap', texto)
-  ));
-  const cabeza = el('thead');
-  cabeza.appendChild(filaTitulo);
-  tabla.appendChild(cabeza);
+  seccion.appendChild(encabezado);
 
-  const cuerpo = el('tbody');
-  filas.forEach(fila => {
-    const tr = el('tr', 'border-b border-slate-100');
-    tr.appendChild(el('td', 'p-2 font-medium', fila.nombre));
-    [
-      fila.total_descansos,
-      fila.sabados_descanso,
-      fila.domingos_descanso,
-    ].forEach(valor => tr.appendChild(
-      el('td', 'p-2 text-center tabular-nums', String(valor))
-    ));
-    const festivos = fila.festivos_descanso || [];
-    const formatearFechas = fechas => fechas.map(fecha =>
-      `${fecha.slice(8, 10)}/${fecha.slice(5, 7)}/${fecha.slice(0, 4)}`
-    ).join(', ');
-    const festivosTrabajados = fila.festivos_trabajados || [];
-    tr.appendChild(el(
-      'td',
-      'p-2 text-center',
-      festivosTrabajados.length
-        ? `${fila.total_festivos_trabajados}: ${formatearFechas(festivosTrabajados)}`
-        : '0',
-    ));
-    tr.appendChild(el(
-      'td',
-      'p-2 text-center',
-      festivos.length
-        ? `${fila.total_festivos_descanso}: ${formatearFechas(festivos)}`
-        : '0',
-    ));
-    [
-      fila.dias_descanso_fin_semana,
-      fila.fines_semana_completos,
-      fila.fines_semana_observados,
-    ].forEach(valor => tr.appendChild(
-      el('td', 'p-2 text-center tabular-nums', String(valor))
-    ));
-    cuerpo.appendChild(tr);
+  const promedioGrid = el('div', 'grid grid-cols-2 lg:grid-cols-4 gap-2 p-3 bg-slate-50 border-b border-slate-200');
+  [
+    ['Fin de semana', `${promedio} días`, 'text-indigo-700'],
+    ['Fines completos', `${promedioCompletos}`, 'text-sky-700'],
+    ['Festivos descansados', `${promedioFestivos}`, 'text-emerald-700'],
+    ['Festivos trabajados', `${promedioFestivosTrabajados}`, 'text-amber-700'],
+  ].forEach(([titulo, valor, color]) => {
+    const tarjeta = el('div', 'rounded-lg border border-slate-200 bg-white p-2');
+    tarjeta.appendChild(el('p', 'text-[11px] text-slate-500', titulo));
+    tarjeta.appendChild(el('p', `text-lg font-bold ${color}`, valor));
+    promedioGrid.appendChild(tarjeta);
   });
-  tabla.appendChild(cuerpo);
-  contenedor.appendChild(tabla);
-  seccion.appendChild(contenedor);
+  seccion.appendChild(promedioGrid);
+
+  const formatearFechas = fechas => (fechas || []).map(fecha =>
+    `${fecha.slice(8, 10)}/${fecha.slice(5, 7)}`
+  ).join(', ');
+  const maximo = Math.max(
+    1,
+    ...filas.map(fila => fila.dias_descanso_fin_semana),
+  );
+
+  const filasOrdenadas = [...filas].sort((a, b) =>
+    Math.abs(b.dias_descanso_fin_semana - promedio)
+    - Math.abs(a.dias_descanso_fin_semana - promedio)
+  );
+  filasOrdenadas.forEach(fila => {
+    const diferencia = Math.abs(fila.dias_descanso_fin_semana - promedio);
+    const estado = diferencia <= 0.5
+      ? ['En equilibrio', 'bg-emerald-100 text-emerald-800', '#10b981']
+      : diferencia <= 1
+        ? ['Revisar', 'bg-amber-100 text-amber-800', '#f59e0b']
+        : ['Diferencia alta', 'bg-rose-100 text-rose-800', '#f43f5e'];
+    const bloque = el('div', 'p-3 border-b border-slate-100 last:border-b-0');
+    const filaSuperior = el('div', 'flex flex-wrap items-center justify-between gap-2');
+    filaSuperior.appendChild(el('div', 'font-semibold text-slate-800', fila.nombre));
+    filaSuperior.appendChild(el(
+      'span',
+      `text-xs font-semibold rounded-full px-2 py-1 ${estado[1]}`,
+      estado[0],
+    ));
+    bloque.appendChild(filaSuperior);
+
+    const metricas = el('div', 'grid grid-cols-2 sm:grid-cols-4 gap-2 mt-3');
+    [
+      ['Descansos total', fila.total_descansos],
+      ['Fin de semana', fila.dias_descanso_fin_semana],
+      ['Fines completos', fila.fines_semana_completos],
+      ['Festivos trabajados', fila.total_festivos_trabajados],
+    ].forEach(([titulo, valor]) => {
+      const metrica = el('div', 'rounded-lg bg-slate-50 px-2 py-2');
+      metrica.appendChild(el('p', 'text-[10px] text-slate-500', titulo));
+      metrica.appendChild(el('p', 'font-bold tabular-nums', String(valor)));
+      metricas.appendChild(metrica);
+    });
+    bloque.appendChild(metricas);
+
+    const barra = el('div', 'equidad-barra mt-3');
+    const progreso = el('span');
+    progreso.style.width = `${Math.round((fila.dias_descanso_fin_semana / maximo) * 100)}%`;
+    progreso.style.backgroundColor = estado[2];
+    barra.appendChild(progreso);
+    bloque.appendChild(barra);
+    const promedioLinea = el(
+      'p',
+      'text-[11px] text-slate-500 mt-1',
+      `Promedio del rol: ${promedio} días de fin de semana`,
+    );
+    bloque.appendChild(promedioLinea);
+
+    const diferenciaFinSemana = Number(
+      (fila.dias_descanso_fin_semana - promedio).toFixed(1),
+    );
+    const diferenciaCompletos = Number(
+      (fila.fines_semana_completos - promedioCompletos).toFixed(1),
+    );
+    let accion;
+    let clasesAccion;
+    if (Math.abs(diferenciaFinSemana) <= 0.5) {
+      accion =
+        'Mantener la rotación actual: asignarle descansos de fin de semana '
+        + 'según el promedio del rol.';
+      clasesAccion = 'border-emerald-200 bg-emerald-50 text-emerald-900';
+    } else if (diferenciaFinSemana < 0) {
+      const faltan = Math.max(1, Math.ceil(Math.abs(diferenciaFinSemana)));
+      accion =
+        `Para equilibrarlo, asignar aproximadamente ${faltan} día(s) adicional(es) `
+        + `de descanso en fin de semana; tiene ${fila.dias_descanso_fin_semana} `
+        + `frente a un promedio de ${promedio}.`;
+      clasesAccion = 'border-amber-200 bg-amber-50 text-amber-900';
+    } else {
+      const sobran = Math.max(1, Math.ceil(diferenciaFinSemana));
+      accion =
+        `Para equilibrarlo, evitar asignarle ${sobran} día(s) adicional(es) de `
+        + `descanso en fin de semana hasta acercarlo al promedio de ${promedio}; `
+        + `actualmente tiene ${fila.dias_descanso_fin_semana}.`;
+      clasesAccion = 'border-sky-200 bg-sky-50 text-sky-900';
+    }
+    if (Math.abs(diferenciaCompletos) > 0.5) {
+      accion += diferenciaCompletos < 0
+        ? ` Considerar ${Math.max(1, Math.ceil(Math.abs(diferenciaCompletos)))} fin(es) de semana completo(s) adicional(es).`
+        : ` Reducir gradualmente ${Math.max(1, Math.ceil(diferenciaCompletos))} fin(es) de semana completo(s) hasta alcanzar el promedio del rol.`;
+    }
+
+    const plan = el(
+      'div',
+      `mt-3 rounded-lg border px-3 py-2 text-xs ${clasesAccion}`,
+    );
+    plan.appendChild(el('p', 'font-bold mb-1', 'Qué hacer para mantener el equilibrio'));
+    plan.appendChild(el('p', '', accion));
+    bloque.appendChild(plan);
+
+    const detalle = el('details', 'mt-2');
+    detalle.appendChild(el(
+      'summary',
+      'cursor-pointer text-xs font-semibold text-indigo-700',
+      'Ver detalle de sábados, domingos y festivos',
+    ));
+    const detallesGrid = el('div', 'grid sm:grid-cols-2 gap-2 mt-2 text-xs');
+    detallesGrid.appendChild(el(
+      'p',
+      'rounded bg-slate-50 p-2',
+      `Sábados descansados: ${fila.sabados_descanso} · Domingos descansados: ${fila.domingos_descanso}`,
+    ));
+    detallesGrid.appendChild(el(
+      'p',
+      'rounded bg-slate-50 p-2',
+      `Fines observados: ${fila.fines_semana_observados}`,
+    ));
+    detallesGrid.appendChild(el(
+      'p',
+      'rounded bg-slate-50 p-2',
+      `Festivos descansados: ${fila.total_festivos_descanso}${formatearFechas(fila.festivos_descanso) ? ` (${formatearFechas(fila.festivos_descanso)})` : ''}`,
+    ));
+    detallesGrid.appendChild(el(
+      'p',
+      'rounded bg-slate-50 p-2',
+      `Festivos trabajados: ${fila.total_festivos_trabajados}${formatearFechas(fila.festivos_trabajados) ? ` (${formatearFechas(fila.festivos_trabajados)})` : ''}`,
+    ));
+    detalle.appendChild(detallesGrid);
+    bloque.appendChild(detalle);
+    seccion.appendChild(bloque);
+  });
   return seccion;
 }
 
@@ -645,6 +731,57 @@ async function cargarDashboardDescansos() {
       ));
       return;
     }
+    const todasLasFilas = roles.flatMap(rol => datos.grupos[rol]);
+    const totalDescansos = todasLasFilas.reduce(
+      (total, fila) => total + fila.total_descansos,
+      0,
+    );
+    const totalFinSemana = todasLasFilas.reduce(
+      (total, fila) => total + fila.dias_descanso_fin_semana,
+      0,
+    );
+    const totalFestivosTrabajados = todasLasFilas.reduce(
+      (total, fila) => total + fila.total_festivos_trabajados,
+      0,
+    );
+    const resumenGeneral = el(
+      'div',
+      'grid grid-cols-2 lg:grid-cols-4 gap-3 mb-4',
+    );
+    [
+      ['Personal comparado', todasLasFilas.length, 'text-slate-800'],
+      ['Descansos registrados', totalDescansos, 'text-indigo-700'],
+      ['Días de fin de semana', totalFinSemana, 'text-sky-700'],
+      ['Festivos trabajados', totalFestivosTrabajados, 'text-amber-700'],
+    ].forEach(([titulo, valor, color]) => {
+      const tarjeta = el(
+        'div',
+        'rounded-xl border border-slate-200 bg-white p-3 shadow-sm',
+      );
+      tarjeta.appendChild(el('p', 'text-xs text-slate-500', titulo));
+      tarjeta.appendChild(el('p', `mt-1 text-2xl font-bold ${color}`, String(valor)));
+      resumenGeneral.appendChild(tarjeta);
+    });
+    $dashboardDescansos.appendChild(resumenGeneral);
+
+    const leyenda = el(
+      'div',
+      'flex flex-wrap items-center gap-3 rounded-lg bg-slate-50 border border-slate-200 px-3 py-2 mb-4 text-xs',
+    );
+    leyenda.appendChild(el(
+      'span',
+      'font-semibold text-slate-600',
+      'Semáforo de equidad:',
+    ));
+    [
+      ['bg-emerald-100 text-emerald-800', 'En equilibrio'],
+      ['bg-amber-100 text-amber-800', 'Revisar'],
+      ['bg-rose-100 text-rose-800', 'Diferencia alta'],
+    ].forEach(([clases, texto]) => {
+      leyenda.appendChild(el('span', `rounded-full px-2 py-1 ${clases}`, texto));
+    });
+    $dashboardDescansos.appendChild(leyenda);
+
     roles.forEach(rol => {
       $dashboardDescansos.appendChild(
         tablaDescansos(rol, datos.grupos[rol], datos.resumen[rol])
