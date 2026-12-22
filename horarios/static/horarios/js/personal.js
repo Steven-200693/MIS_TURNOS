@@ -390,8 +390,10 @@ function formNovedad(nov = {}) {
       opciones: datos.tipos_novedad },
     { nombre: 'fecha_inicio', etiqueta: 'Desde', tipo: 'date' },
     { nombre: 'fecha_fin', etiqueta: 'Hasta (inclusive)', tipo: 'date' },
+    { nombre: 'dias_habiles', etiqueta: 'Días hábiles de vacaciones (1 a 60)', tipo: 'number',
+      min: 1, max: 60, opcional: true },
     { nombre: 'nota', etiqueta: 'Nota (opcional)', tipo: 'text', opcional: true },
-  ], nov, async (cuerpo) => {
+  ], { dias_habiles: 15, ...nov }, async (cuerpo) => {
     const r = await enviar('/api/novedades/guardar/', cuerpo);
     await cargar();
     resultadoNovedad(r, 'Novedad guardada.');
@@ -405,13 +407,14 @@ function formNovedad(nov = {}) {
     const esVacaciones = controles.tipo.value === 'VACACIONES';
     const solicitud = ++solicitudFechaFin;
     controles.fecha_fin.readOnly = esVacaciones;
+    controles.dias_habiles.parentElement.hidden = !esVacaciones;
+    if (!esVacaciones) return;
     etiquetaFin.textContent = esVacaciones
-      ? 'Hasta (15 días hábiles, inclusive)'
+      ? `Hasta (${controles.dias_habiles.value || 15} días hábiles, inclusive)`
       : 'Hasta (inclusive)';
     ayudaVacaciones.textContent = esVacaciones
       ? 'Se cuentan los sábados; no se cuentan domingos ni festivos.'
       : '';
-    if (!esVacaciones) return;
 
     const fechaInicio = controles.fecha_inicio.value;
     if (!fechaInicio) {
@@ -421,7 +424,7 @@ function formNovedad(nov = {}) {
     ayudaVacaciones.textContent = 'Calculando fecha final…';
     try {
       const respuesta = await fetch(
-        `/api/vacaciones/fecha-fin/?fecha_inicio=${encodeURIComponent(fechaInicio)}`,
+        `/api/vacaciones/fecha-fin/?fecha_inicio=${encodeURIComponent(fechaInicio)}&dias_habiles=${encodeURIComponent(controles.dias_habiles.value || 15)}`,
         { cache: 'no-store' },
       );
       const resultado = await respuesta.json();
@@ -441,6 +444,8 @@ function formNovedad(nov = {}) {
 
   controles.tipo.addEventListener('change', actualizarFechaFinVacaciones);
   controles.fecha_inicio.addEventListener('change', actualizarFechaFinVacaciones);
+  controles.dias_habiles.addEventListener('change', actualizarFechaFinVacaciones);
+  controles.dias_habiles.addEventListener('input', actualizarFechaFinVacaciones);
   actualizarFechaFinVacaciones();
 }
 

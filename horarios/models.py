@@ -163,6 +163,7 @@ class Novedad(models.Model):
     fecha_inicio = models.DateField()
     fecha_fin = models.DateField()
     nota = models.CharField(max_length=200, blank=True)
+    dias_habiles = models.PositiveSmallIntegerField(default=15)
 
     class Meta:
         ordering = ['-fecha_inicio']

@@ -92,16 +92,19 @@ def festivos_colombia(anio):
     return festivos
 
 
-def fecha_fin_vacaciones(fecha_inicio):
+def fecha_fin_vacaciones(fecha_inicio, dias_habiles=15):
+    dias_habiles = int(dias_habiles)
+    if dias_habiles < 1 or dias_habiles > 60:
+        raise ValueError('Los días hábiles deben estar entre 1 y 60.')
     fecha = fecha_inicio
     dias_contados = 0
     festivos = {}
-    while dias_contados < 15:
+    while dias_contados < dias_habiles:
         if fecha.year not in festivos:
             festivos.update(festivos_colombia(fecha.year))
         if fecha.weekday() != 6 and fecha not in festivos:
             dias_contados += 1
-        if dias_contados == 15:
+        if dias_contados == dias_habiles:
             return fecha
         fecha += timedelta(days=1)
 

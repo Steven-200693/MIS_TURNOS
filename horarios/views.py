@@ -883,7 +883,8 @@ def api_personal(request):
         {'id': n.id, 'empleado_id': n.empleado_id, 'empleado': n.empleado.nombre,
          'tipo': n.tipo, 'tipo_texto': n.get_tipo_display(),
          'fecha_inicio': n.fecha_inicio.isoformat(),
-         'fecha_fin': n.fecha_fin.isoformat(), 'nota': n.nota}
+         'fecha_fin': n.fecha_fin.isoformat(), 'nota': n.nota,
+         'dias_habiles': n.dias_habiles}
         for n in Novedad.objects.select_related('empleado')[:200]
     ]
     tipos_novedad = [{'valor': v, 'texto': t} for v, t in Novedad.TIPOS]
@@ -1210,14 +1211,23 @@ def _fecha_estricta(texto):
 @solo_staff
 def api_fecha_fin_vacaciones(request):
     fecha_inicio = _fecha_estricta(request.GET.get('fecha_inicio'))
+    try:
+        dias_habiles = int(request.GET.get('dias_habiles', 15))
+    except (TypeError, ValueError):
+        return JsonResponse({'error': 'Indica una cantidad válida de días hábiles.'}, status=400)
     if fecha_inicio is None:
         return JsonResponse(
             {'error': 'Indica una fecha de inicio válida.'},
             status=400,
         )
+    if dias_habiles < 1 or dias_habiles > 60:
+        return JsonResponse(
+            {'error': 'Los días hábiles deben estar entre 1 y 60.'},
+            status=400,
+        )
     return JsonResponse({
-        'fecha_fin': fecha_fin_vacaciones(fecha_inicio).isoformat(),
-        'dias_habiles': 15,
+        'fecha_fin': fecha_fin_vacaciones(fecha_inicio, dias_habiles).isoformat(),
+        'dias_habiles': dias_habiles,
     })
 
 
@@ -1421,7 +1431,8 @@ def api_novedad_guardar(request):
         novedad = Novedad()
         inicio_viejo = fin_viejo = None
 
-    for campo in ['empleado_id', 'tipo', 'fecha_inicio', 'fecha_fin', 'nota']:
+    for campo in ['empleado_id', 'tipo', 'fecha_inicio', 'fecha_fin', 'nota',
+                  'dias_habiles']:
         if campo in datos:
             valor = datos[campo]
             if isinstance(valor, str):
@@ -1437,7 +1448,19 @@ def api_novedad_guardar(request):
                 {'error': 'Para vacaciones, indica una fecha de inicio válida.'},
                 status=400,
             )
-        novedad.fecha_fin = fecha_fin_vacaciones(fecha_inicio)
+        try:
+            dias_habiles = int(datos.get('dias_habiles', 15))
+        except (TypeError, ValueError):
+            return JsonResponse(
+                {'error': 'Indica una cantidad válida de días hábiles.'},
+                status=400,
+            )
+        if dias_habiles < 1 or dias_habiles > 60:
+            return JsonResponse(
+                {'error': 'Los días hábiles deben estar entre 1 y 60.'},
+                status=400,
+            )
+        novedad.fecha_fin = fecha_fin_vacaciones(fecha_inicio, dias_habiles)
 
     try:
         novedad.full_clean()

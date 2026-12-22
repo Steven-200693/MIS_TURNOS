@@ -697,6 +697,19 @@ class VacacionesDiasHabilesTests(TestCase):
         festivos_2027 = festivos_colombia(2027)
         self.assertEqual(festivos_2027[date(2027, 1, 11)], 'Día de los Reyes Magos')
 
+    def test_permite_cantidad_manual_de_dias_habiles(self):
+        respuesta = self.client.get(
+            '/api/vacaciones/fecha-fin/',
+            {
+                'fecha_inicio': '2026-11-02',
+                'dias_habiles': '10',
+            },
+        )
+
+        self.assertEqual(respuesta.status_code, 200)
+        self.assertEqual(respuesta.json()['dias_habiles'], 10)
+        self.assertEqual(respuesta.json()['fecha_fin'], '2026-11-13')
+
     def test_guardar_vacaciones_calcula_y_guarda_el_final(self):
         respuesta = self.client.post(
             '/api/novedades/guardar/',
@@ -705,6 +718,7 @@ class VacacionesDiasHabilesTests(TestCase):
                 'tipo': 'VACACIONES',
                 'fecha_inicio': '2026-11-02',
                 'fecha_fin': '2026-11-07',
+                'dias_habiles': 10,
                 'nota': '',
             },
             content_type='application/json',
@@ -713,7 +727,8 @@ class VacacionesDiasHabilesTests(TestCase):
         self.assertEqual(respuesta.status_code, 200, respuesta.content)
         novedad = Novedad.objects.get(empleado=self.empleado)
         self.assertEqual(novedad.fecha_inicio, date(2026, 11, 2))
-        self.assertEqual(novedad.fecha_fin, date(2026, 11, 20))
+        self.assertEqual(novedad.fecha_fin, date(2026, 11, 13))
+        self.assertEqual(novedad.dias_habiles, 10)
 
 
 class RotacionFinDeSemanaSupervisoresTests(TestCase):
