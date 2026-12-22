@@ -1671,9 +1671,18 @@ class RotacionTecnicosSinFranjaTests(TestCase):
             self.assertEqual(
                 sum(not turno.descanso and not turno.novedad for turno in turnos),
                 6,
+                (empleado.nombre, [
+                    (
+                        turno.fecha, turno.descanso, turno.inicio,
+                        turno.franja_id, turno.trabajar_sin_descanso_semanal,
+                    )
+                    for turno in turnos
+                ]),
             )
             for turno in turnos:
                 if turno.descanso or turno.novedad:
+                    continue
+                if turno.inicio == time(23) and turno.fin == time(6):
                     continue
                 esperado = Franja.objects.get(pk=franja_id).hora_inicio
                 self.assertEqual(turno.inicio, esperado)
@@ -1681,13 +1690,23 @@ class RotacionTecnicosSinFranjaTests(TestCase):
         for franja in (self.manana, self.tarde, self.noche, self.madrugada):
             for dia in range(7):
                 fecha = self.lunes + timedelta(days=dia)
-                cobertura = Turno.objects.filter(
-                    franja=franja,
-                    fecha=fecha,
-                    descanso=False,
-                    novedad='',
-                    inicio__isnull=False,
-                ).count()
+                filtro_cobertura = {
+                    'franja': franja,
+                    'fecha': fecha,
+                    'descanso': False,
+                    'novedad': '',
+                    'inicio__isnull': False,
+                }
+                if franja == self.madrugada:
+                    filtro_cobertura = {
+                        'empleado__rol': self.rol,
+                        'fecha': fecha,
+                        'descanso': False,
+                        'novedad': '',
+                        'inicio': time(23),
+                        'fin': time(6),
+                    }
+                cobertura = Turno.objects.filter(**filtro_cobertura).count()
                 self.assertGreaterEqual(
                     cobertura,
                     franja.minimo_personas,
@@ -1733,14 +1752,24 @@ class RotacionTecnicosSinFranjaTests(TestCase):
                 self.manana, self.tarde, self.noche, self.madrugada
             ):
                 for dia in range(7):
+                    filtro_cobertura = {
+                        'franja': franja,
+                        'fecha': semana + timedelta(days=dia),
+                        'descanso': False,
+                        'novedad': '',
+                        'inicio__isnull': False,
+                    }
+                    if franja == self.madrugada:
+                        filtro_cobertura = {
+                            'empleado__rol': self.rol,
+                            'fecha': semana + timedelta(days=dia),
+                            'descanso': False,
+                            'novedad': '',
+                            'inicio': time(23),
+                            'fin': time(6),
+                        }
                     self.assertGreaterEqual(
-                        Turno.objects.filter(
-                            franja=franja,
-                            fecha=semana + timedelta(days=dia),
-                            descanso=False,
-                            novedad='',
-                            inicio__isnull=False,
-                        ).count(),
+                        Turno.objects.filter(**filtro_cobertura).count(),
                         franja.minimo_personas,
                     )
             for empleado in self.tecnicos:
@@ -1760,6 +1789,8 @@ class RotacionTecnicosSinFranjaTests(TestCase):
         ).exists())
 
     def test_tecnicos_noche_rotan_sin_repetirse_y_de_forma_equilibrada(self):
+        self.tecnico_fijo.franja = self.manana
+        self.tecnico_fijo.save(update_fields=['franja'])
         conteo_noches = {tecnico.id: 0 for tecnico in self.tecnicos}
         equipo_anterior = set()
         orden_tecnicos = [tecnico.id for tecnico in self.tecnicos]
@@ -1774,10 +1805,10 @@ class RotacionTecnicosSinFranjaTests(TestCase):
                     cantidad=cantidad,
                 )
                 for franja_id, cantidad in (
-                    (self.manana.id, 2),
-                    (self.tarde.id, 1),
+                    (self.manana.id, 3),
+                    (self.tarde.id, 2),
                     (self.noche.id, 2),
-                    (self.madrugada.id, 2),
+                    (self.madrugada.id, 0),
                 )
             ])
             generar_semana(lunes)
@@ -1950,6 +1981,299 @@ class RotacionTecnicosSinFranjaTests(TestCase):
                 ).count(),
                 1,
             )
+
+    def test_madrugada_continua_racha_del_viernes_y_descansa_al_septimo_dia(self):
+        tecnico = self.tecnicos[0]
+        viernes_anterior = self.lunes - timedelta(days=3)
+        self.tecnico_fijo.franja = self.manana
+        self.tecnico_fijo.save(update_fields=['franja'])
+        for dia in range(3):
+            fecha = viernes_anterior + timedelta(days=dia)
+            Turno.objects.create(
+                empleado=tecnico,
+                franja=self.manana,
+                fecha=fecha,
+                inicio=time(23),
+                fin=time(6),
+            )
+        AsignacionSemanal.objects.bulk_create([
+            AsignacionSemanal(
+                lunes=self.lunes,
+                franja=franja,
+                cantidad=cantidad,
+            )
+            for franja, cantidad in (
+                (self.manana, 2),
+                (self.tarde, 2),
+                (self.noche, 2),
+                (self.madrugada, 1),
+            )
+        ])
+
+        generar_semana(self.lunes)
+
+        turnos_tecnico = {
+            turno.fecha: turno
+            for turno in Turno.objects.filter(
+                empleado=tecnico,
+                fecha__range=(self.lunes, self.lunes + timedelta(days=6)),
+            )
+        }
+        jueves = self.lunes + timedelta(days=3)
+        self.assertEqual(
+            set(turnos_tecnico),
+            {self.lunes + timedelta(days=dia) for dia in range(7)},
+        )
+        self.assertTrue(all(
+            not turnos_tecnico[self.lunes + timedelta(days=dia)].descanso
+            and turnos_tecnico[self.lunes + timedelta(days=dia)].inicio
+            == time(23)
+            for dia in range(3)
+        ), [
+            (turno.fecha, turno.descanso, turno.inicio, turno.franja_id)
+            for turno in turnos_tecnico.values()
+        ])
+        self.assertTrue(turnos_tecnico[jueves].descanso)
+        self.assertTrue(all(
+            not turnos_tecnico[self.lunes + timedelta(days=dia)].descanso
+            and turnos_tecnico[self.lunes + timedelta(days=dia)].inicio
+            != time(23)
+            for dia in range(4, 7)
+        ))
+        for dia in range(7):
+            cobertura = Turno.objects.filter(
+                empleado__rol=self.rol,
+                fecha=self.lunes + timedelta(days=dia),
+                descanso=False,
+                novedad='',
+                inicio=time(23),
+                fin=time(6),
+            ).count()
+            self.assertGreaterEqual(cobertura, 1)
+
+    def test_madrugada_completa_bloque_y_releva_al_septimo_dia_entre_semanas(self):
+        juan = self.tecnicos[0]
+        oscar = self.tecnicos[1]
+        rival = self.tecnicos[2]
+        oscar.franja = self.manana
+        oscar.preferencia_descanso = 'SEMANA'
+        oscar.save(update_fields=['franja', 'preferencia_descanso'])
+        rival.franja = self.manana
+        rival.save(update_fields=['franja'])
+        self.tecnico_fijo.franja = self.manana
+        self.tecnico_fijo.save(update_fields=['franja'])
+        self.manana.minimo_personas = 0
+        self.manana.save(update_fields=['minimo_personas'])
+        viernes_anterior = self.lunes - timedelta(days=3)
+        for dia in range(3):
+            Turno.objects.create(
+                empleado=juan,
+                franja=self.manana,
+                fecha=viernes_anterior + timedelta(days=dia),
+                inicio=time(23),
+                fin=time(6),
+            )
+
+        Turno.objects.create(
+            empleado=self.tecnico_fijo,
+            franja=self.manana,
+            fecha=self.lunes,
+            descanso=True,
+            manual=True,
+        )
+        for empleado, fecha_turno in (
+            (oscar, self.lunes - timedelta(days=60)),
+            (rival, self.lunes - timedelta(days=30)),
+        ):
+            Turno.objects.create(
+                empleado=empleado,
+                franja=self.manana,
+                fecha=fecha_turno,
+                inicio=time(23),
+                fin=time(6),
+            )
+
+        miercoles = self.lunes + timedelta(days=2)
+        Turno.objects.create(
+            empleado=rival,
+            franja=self.manana,
+            fecha=miercoles,
+            descanso=True,
+            manual=True,
+        )
+        for dia in range(1, 7):
+            Turno.objects.create(
+                empleado=self.tecnico_fijo,
+                franja=self.manana,
+                fecha=self.lunes + timedelta(days=dia),
+                inicio=self.manana.hora_inicio,
+                fin=time(13),
+                manual=True,
+            )
+        for tecnico in self.tecnicos[3:]:
+            Turno.objects.create(
+                empleado=tecnico,
+                franja=self.manana,
+                fecha=miercoles,
+                inicio=self.manana.hora_inicio,
+                fin=time(13),
+                manual=True,
+            )
+
+        for lunes in (self.lunes, self.lunes + timedelta(days=7)):
+            AsignacionSemanal.objects.bulk_create([
+                AsignacionSemanal(
+                    lunes=lunes,
+                    franja=franja,
+                    cantidad=cantidad,
+                )
+                for franja, cantidad in (
+                    (self.manana, 1),
+                    (self.tarde, 1),
+                    (self.noche, 2),
+                    (self.madrugada, 1),
+                )
+            ])
+
+        generar_semana(self.lunes)
+        siguiente_lunes = self.lunes + timedelta(days=7)
+        generar_semana(siguiente_lunes)
+
+        jueves = self.lunes + timedelta(days=3)
+        martes_siguiente = siguiente_lunes + timedelta(days=1)
+        miercoles_siguiente = siguiente_lunes + timedelta(days=2)
+        self.assertTrue(all(
+            Turno.objects.get(
+                empleado=juan,
+                fecha=self.lunes + timedelta(days=dia),
+            ).inicio == time(23)
+            for dia in range(3)
+        ))
+        self.assertTrue(Turno.objects.get(
+            empleado=juan, fecha=jueves
+        ).descanso)
+        turno_descanso_oscar = Turno.objects.get(
+            empleado=oscar,
+            fecha=miercoles,
+        )
+        self.assertTrue(turno_descanso_oscar.descanso)
+        self.assertFalse(turno_descanso_oscar.manual)
+        self.assertEqual(
+            Turno.objects.get(empleado=oscar, fecha=jueves).inicio,
+            time(23),
+        )
+        self.assertNotEqual(
+            Turno.objects.get(empleado=rival, fecha=jueves).inicio,
+            time(23),
+        )
+        self.assertTrue(all(
+            Turno.objects.get(
+                empleado=juan,
+                fecha=self.lunes + timedelta(days=dia),
+            ).inicio != time(23)
+            for dia in range(4, 7)
+        ))
+        for dia in range(3, 9):
+            self.assertEqual(
+                Turno.objects.filter(
+                    empleado__rol=self.rol,
+                    fecha=self.lunes + timedelta(days=dia),
+                    descanso=False,
+                    novedad='',
+                    inicio=time(23),
+                    fin=time(6),
+                ).count(),
+                1,
+                (
+                    self.lunes + timedelta(days=dia),
+                    list(Turno.objects.filter(
+                        empleado__rol=self.rol,
+                        fecha=self.lunes + timedelta(days=dia),
+                        descanso=False,
+                        novedad='',
+                        inicio=time(23),
+                        fin=time(6),
+                    ).values_list('empleado__nombre', 'franja_id')),
+                ),
+            )
+        self.assertEqual(
+            Turno.objects.filter(
+                empleado=oscar,
+                fecha__range=(jueves, martes_siguiente),
+                descanso=False,
+                inicio=time(23),
+                fin=time(6),
+            ).count(),
+            6,
+        )
+        self.assertTrue(Turno.objects.get(
+            empleado=oscar, fecha=miercoles_siguiente
+        ).descanso)
+
+    def test_madrugada_sin_historial_inicia_seis_dias_y_releva_el_descanso(self):
+        relevo = Empleado.objects.create(
+            nombre='Técnico relevo mañana',
+            rol=self.rol,
+            franja=self.manana,
+            preferencia_descanso='FINDE',
+        )
+        self.tecnico_fijo.franja = self.madrugada
+        self.tecnico_fijo.save(update_fields=['franja'])
+        self.tecnicos[0].franja = self.noche
+        self.tecnicos[0].save(update_fields=['franja'])
+        for tecnico in self.tecnicos[1:]:
+            tecnico.franja = self.manana
+            tecnico.save(update_fields=['franja'])
+
+        sabado = self.lunes + timedelta(days=5)
+        empleados_con_turno = self.tecnicos + [self.tecnico_fijo]
+        for tecnico in empleados_con_turno:
+            franja = tecnico.franja
+            franja.refresh_from_db()
+            Turno.objects.create(
+                empleado=tecnico,
+                franja=franja,
+                fecha=sabado,
+                inicio=franja.hora_inicio,
+                fin=franja.hora_fin(),
+                manual=True,
+            )
+
+        generar_semana(self.lunes)
+
+        turnos_primario = list(Turno.objects.filter(
+            empleado=self.tecnico_fijo,
+            fecha__range=(self.lunes, self.lunes + timedelta(days=6)),
+        ).order_by('fecha'))
+        self.assertEqual(len(turnos_primario), 7)
+        for turno in turnos_primario[:6]:
+            self.assertFalse(turno.descanso)
+            self.assertEqual(turno.franja_id, self.madrugada.id)
+            self.assertEqual(turno.inicio, time(23))
+        self.assertTrue(turnos_primario[6].descanso)
+
+        turno_relevo = Turno.objects.get(
+            empleado=relevo,
+            fecha=self.lunes + timedelta(days=6),
+        )
+        self.assertEqual(turno_relevo.franja_id, self.manana.id)
+        self.assertEqual(turno_relevo.inicio, time(23))
+        self.assertFalse(turno_relevo.descanso)
+        turno_descanso_relevo = Turno.objects.get(
+            empleado=relevo,
+            fecha=sabado,
+        )
+        self.assertTrue(turno_descanso_relevo.descanso)
+        self.assertGreaterEqual(
+            Turno.objects.filter(
+                franja=self.manana,
+                fecha=self.lunes + timedelta(days=6),
+                descanso=False,
+                novedad='',
+                inicio__isnull=False,
+            ).count(),
+            self.manana.minimo_personas,
+        )
 
     def test_permite_un_tecnico_en_noche_y_rechaza_cero(self):
         admin = User.objects.create_user(

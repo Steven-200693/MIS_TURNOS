@@ -160,6 +160,100 @@ def _datos_turno(franja, fecha_dia, estado):
     return datos
 
 
+def _racha_madrugada_anterior(empleado_id, fecha):
+    """Cuenta días trabajados consecutivos en Madrugada antes de una fecha."""
+    racha = 0
+    dia = fecha - timedelta(days=1)
+    while racha < 7:
+        turno = Turno.objects.filter(
+            empleado_id=empleado_id,
+            fecha=dia,
+        ).only('descanso', 'inicio', 'fin', 'novedad').first()
+        if (
+            turno is None
+            or turno.descanso
+            or turno.novedad
+            or turno.inicio != time(23)
+            or turno.fin != time(6)
+        ):
+            break
+        racha += 1
+        dia -= timedelta(days=1)
+    return racha
+
+
+def _franja_base_madrugada(empleado, fecha, franja_madrugada):
+    turno_madrugada = Turno.objects.filter(
+        empleado=empleado,
+        fecha__lt=fecha,
+        inicio=time(23),
+        fin=time(6),
+        descanso=False,
+        novedad='',
+    ).select_related('franja').order_by('-fecha').first()
+    if (
+        turno_madrugada
+        and turno_madrugada.franja_id
+        and turno_madrugada.franja_id != franja_madrugada.id
+    ):
+        return turno_madrugada.franja
+    turno_normal = Turno.objects.filter(
+        empleado=empleado,
+        fecha__lt=fecha,
+        inicio__isnull=False,
+        descanso=False,
+        novedad='',
+    ).exclude(
+        inicio=time(23),
+        fin=time(6),
+    ).select_related('franja').order_by('-fecha').first()
+    if (
+        turno_normal
+        and turno_normal.franja_id
+        and turno_normal.franja_id != franja_madrugada.id
+    ):
+        return turno_normal.franja
+    if (
+        empleado.franja_id
+        and empleado.franja_id != franja_madrugada.id
+    ):
+        return empleado.franja
+    return franja_madrugada
+
+
+def _dia_descanso_madrugada(
+    empleado, franja, lunes, novedades, turnos_manuales,
+    trabajar_sin_descanso,
+):
+    if empleado.id in trabajar_sin_descanso:
+        return None
+
+    racha = _racha_madrugada_anterior(empleado.id, lunes)
+    primer_dia = (
+        max(0, (empleado.fecha_ingreso - lunes).days)
+        if empleado.fecha_ingreso else 0
+    )
+    for dia in range(primer_dia, 7):
+        if dia in novedades:
+            racha = 0
+            continue
+        turno_manual = turnos_manuales.get((empleado.id, dia))
+        if turno_manual:
+            if (
+                turno_manual.descanso
+                or turno_manual.novedad
+                or turno_manual.franja_id != franja.id
+            ):
+                racha = 0
+            else:
+                racha += 1
+            continue
+        if racha >= 6:
+            return dia
+        racha += 1
+    return None
+
+
 def _turno_fin_semana_manual_valido(turno, dia):
     if turno is None or turno.novedad:
         return False
@@ -648,13 +742,48 @@ def _asignaciones_tecnicos_sin_franja(lunes):
         (franja for franja in franjas if franja.hora_inicio == time(16)),
         None,
     )
+    franja_madrugada = next(
+        (franja for franja in franjas if franja.hora_inicio == time(23)),
+        None,
+    )
+    rachas_madrugada = {
+        empleado.id: _racha_madrugada_anterior(
+            empleado.id, lunes
+        )
+        for empleado in empleados
+    } if franja_madrugada else {}
+    tecnicos_madrugada = [
+        empleado for empleado in empleados
+        if rachas_madrugada.get(empleado.id, 0) > 0
+    ]
+    if franja_madrugada:
+        tecnicos_fijos_madrugada = Empleado.objects.filter(
+            activo=True,
+            rol_id=franja_madrugada.rol_id,
+            franja__isnull=False,
+        ).exclude(
+            id__in=[empleado.id for empleado in empleados],
+        ).order_by('id')
+        tecnicos_madrugada.extend(
+            empleado for empleado in tecnicos_fijos_madrugada
+            if _racha_madrugada_anterior(empleado.id, lunes) > 0
+        )
+    ids_tecnicos_madrugada = {
+        empleado.id for empleado in tecnicos_madrugada
+    }
+
     tecnicos_noche = []
     if franja_noche and cupos[franja_noche.id]:
-        ids_tecnicos = [empleado.id for empleado in empleados]
+        empleados_disponibles_noche = [
+            empleado for empleado in empleados
+            if empleado.id not in ids_tecnicos_madrugada
+        ]
         asignaciones_previas = {}
         for empleado_id, fecha_turno in Turno.objects.filter(
             franja=franja_noche,
-            empleado_id__in=ids_tecnicos,
+            empleado_id__in=[
+                empleado.id for empleado in empleados_disponibles_noche
+            ],
             fecha__lt=lunes,
         ).values_list('empleado_id', 'fecha').distinct():
             lunes_asignacion = fecha_turno - timedelta(
@@ -664,34 +793,94 @@ def _asignaciones_tecnicos_sin_franja(lunes):
                 empleado_id
             )
         posiciones_rotadas = (
-            sum(len(empleados_semana) for empleados_semana in asignaciones_previas.values())
-            % len(empleados)
-        )
-        orden_rotado = (
-            empleados[posiciones_rotadas:]
-            + empleados[:posiciones_rotadas]
+            sum(
+                len(empleados_semana)
+                for empleados_semana in asignaciones_previas.values()
+            )
+            % max(len(empleados_disponibles_noche), 1)
         )
         cantidad_noche = cupos[franja_noche.id]
+        orden_rotado = (
+            empleados_disponibles_noche[posiciones_rotadas:]
+            + empleados_disponibles_noche[:posiciones_rotadas]
+        )
         tecnicos_noche = orden_rotado[:cantidad_noche]
         asignaciones[franja_noche.id] = {
             empleado.id for empleado in tecnicos_noche
         }
 
     ids_tecnicos_noche = {empleado.id for empleado in tecnicos_noche}
+    empleados_disponibles_madrugada = [
+        empleado for empleado in empleados
+        if empleado.id not in ids_tecnicos_noche
+        and empleado.id not in ids_tecnicos_madrugada
+    ]
+    if franja_madrugada and tecnicos_madrugada:
+        asignaciones[franja_madrugada.id] = ids_tecnicos_madrugada.copy()
+        cantidad_madrugada = max(
+            cupos[franja_madrugada.id] - len(ids_tecnicos_madrugada), 0
+        )
+        historial_madrugada = {}
+        for empleado_id, fecha_turno in Turno.objects.filter(
+            inicio=time(23),
+            fin=time(6),
+            empleado_id__in=[
+                empleado.id for empleado in empleados_disponibles_madrugada
+            ],
+            fecha__lt=lunes,
+        ).values_list('empleado_id', 'fecha').distinct():
+            lunes_asignacion = fecha_turno - timedelta(
+                days=fecha_turno.weekday()
+            )
+            historial_madrugada.setdefault(lunes_asignacion, set()).add(
+                empleado_id
+            )
+        posiciones_rotadas = (
+            sum(
+                len(empleados_semana)
+                for empleados_semana in historial_madrugada.values()
+            )
+            % max(len(empleados_disponibles_madrugada), 1)
+        )
+        orden_madrugada = (
+            empleados_disponibles_madrugada[posiciones_rotadas:]
+            + empleados_disponibles_madrugada[:posiciones_rotadas]
+        )
+        asignaciones[franja_madrugada.id].update(
+            empleado.id for empleado in orden_madrugada[:cantidad_madrugada]
+        )
+    ids_tecnicos_madrugada = asignaciones.get(
+        franja_madrugada.id, set()
+    ) if franja_madrugada else set()
     empleados_restantes = [
         empleado for empleado in empleados
         if empleado.id not in ids_tecnicos_noche
+        and empleado.id not in ids_tecnicos_madrugada
     ]
     cupos_por_franja = [
         franja.id
         for franja in franjas
-        if not franja_noche or franja.id != franja_noche.id
+        if (
+            not franja_noche
+            or cupos[franja_noche.id] == 0
+            or franja.id != franja_noche.id
+        )
+        and (
+            not tecnicos_madrugada
+            or not franja_madrugada
+            or franja.id != franja_madrugada.id
+        )
         for _ in range(cupos[franja.id])
     ]
     if not franja_noche or not cupos[franja_noche.id]:
         cupos_por_franja = [
             franja.id
             for franja in franjas
+            if (
+                not tecnicos_madrugada
+                or not franja_madrugada
+                or franja.id != franja_madrugada.id
+            )
             for _ in range(cupos[franja.id])
         ]
     if cupos_por_franja:
@@ -720,6 +909,7 @@ def generar_semana(fecha, descartar_manuales=False):
     dias = _dias_de_semana(fecha)
     lunes = dias[0]
     avisos = []
+    relevos_madrugada = []
     descansos_por_rol = {}
     bloqueos = _novedades_de_semana(dias)
     asignaciones_fin_de_semana, total_supervisores = _asignaciones_fin_de_semana(lunes)
@@ -765,6 +955,7 @@ def generar_semana(fecha, descartar_manuales=False):
     )
 
     for franja in Franja.objects.select_related('rol'):
+        es_turno_tecnico = franja.rol.nombre.casefold() in ('tecnico', 'técnico')
         etiqueta = f"{franja.rol.nombre} · {franja.nombre}"
         if franja.rol_id in roles_tecnicos_sin_franja:
             seleccion_empleados = Q(franja=franja) | Q(
@@ -820,6 +1011,46 @@ def generar_semana(fecha, descartar_manuales=False):
 
         # 2) Repartir el descanso semanal de los demás
         libres.sort(key=lambda e: len(DIAS_PERMITIDOS[e.preferencia_descanso]))
+        descansos_madrugada = {}
+        if es_turno_tecnico and franja.hora_inicio == time(23):
+            dias_ocupados = {
+                fijos[emp.id]
+                for emp in con_fijo
+                if fijos[emp.id] not in bloqueos.get(emp.id, {})
+            }
+            rachas_previas = {
+                emp.id: _racha_madrugada_anterior(emp.id, lunes)
+                for emp in libres
+            }
+            for emp in libres:
+                if not rachas_previas[emp.id]:
+                    continue
+                dia_descanso = _dia_descanso_madrugada(
+                    emp,
+                    franja,
+                    lunes,
+                    bloqueos.get(emp.id, {}),
+                    turnos_manuales,
+                    trabajar_sin_descanso,
+                )
+                if dia_descanso is not None:
+                    descansos_madrugada[emp.id] = dia_descanso
+                    dias_ocupados.add(dia_descanso)
+
+            for emp in libres:
+                if rachas_previas[emp.id]:
+                    continue
+                primer_dia = (
+                    max(0, (emp.fecha_ingreso - lunes).days)
+                    if emp.fecha_ingreso else 0
+                )
+                dias_disponibles = [
+                    dia for dia in range(6, primer_dia - 1, -1)
+                    if dia not in bloqueos.get(emp.id, {})
+                    and (emp.id, dia) not in turnos_manuales
+                ]
+                if dias_disponibles:
+                    descansos_madrugada[emp.id] = dias_disponibles[0]
 
         for emp in libres:
             bloq = bloqueos.get(emp.id, {})
@@ -832,28 +1063,39 @@ def generar_semana(fecha, descartar_manuales=False):
                 dia for (empleado_id, dia) in turnos_manuales
                 if empleado_id == emp.id and dia >= primer_dia and dia not in bloq
             }
-            candidatos = [] if emp.id in trabajar_sin_descanso else [
-                d for d in preferidos
-                if d >= primer_dia and d not in bloq and d not in manuales_emp
-            ]
-            if not candidatos and emp.id not in trabajar_sin_descanso:
-                candidatos = [
-                    d for d in range(primer_dia, 7)
-                    if d not in bloq and d not in manuales_emp
-                ]
-
             dia_auto = None
-            if candidatos:
-                dia_auto = min(
-                    candidatos,
-                    key=lambda d: (conteo_franja[d], conteo_rol[d], d),
-                )
+            es_madrugada_tecnico = (
+                es_turno_tecnico and franja.hora_inicio == time(23)
+            )
+            if es_madrugada_tecnico:
+                dia_auto = descansos_madrugada.get(emp.id)
+            else:
+                candidatos = [] if emp.id in trabajar_sin_descanso else [
+                    d for d in preferidos
+                    if d >= primer_dia and d not in bloq and d not in manuales_emp
+                ]
+                if not candidatos and emp.id not in trabajar_sin_descanso:
+                    candidatos = [
+                        d for d in range(primer_dia, 7)
+                        if d not in bloq and d not in manuales_emp
+                    ]
+                if candidatos:
+                    dia_auto = min(
+                        candidatos,
+                        key=lambda d: (conteo_franja[d], conteo_rol[d], d),
+                    )
+
+            if dia_auto is not None:
                 conteo_franja[dia_auto] += 1
                 conteo_rol[dia_auto] += 1
-
             for i in range(7):
                 if emp.fecha_ingreso and dias[i] < emp.fecha_ingreso:
                     continue
+                base_franja = (
+                    _franja_base_madrugada(emp, lunes, franja)
+                    if es_madrugada_tecnico
+                    else franja
+                )
                 if i in bloq:
                     estado = bloq[i]
                 elif i == dia_auto:
@@ -862,9 +1104,16 @@ def generar_semana(fecha, descartar_manuales=False):
                     if (emp.id, i) in turnos_manuales:
                         continue
                     estado = 'trabajo'
+                datos_turno = _datos_turno(base_franja, dias[i], estado)
+                if (
+                    es_madrugada_tecnico
+                    and estado == 'trabajo'
+                    and (dia_auto is None or i < dia_auto)
+                ):
+                    datos_turno.update(inicio=time(23), fin=time(6))
                 Turno.objects.update_or_create(
                     empleado=emp, fecha=dias[i],
-                    defaults=_datos_turno(franja, dias[i], estado),
+                    defaults=datos_turno,
                 )
 
         # 3) Quienes tienen descanso fijo: solo se actualizan sus novedades
@@ -888,7 +1137,7 @@ def generar_semana(fecha, descartar_manuales=False):
                     )
 
         if (
-            franja.rol.nombre.casefold() in ('tecnico', 'técnico')
+            es_turno_tecnico
             and franja.hora_inicio == time(16)
             and len(empleados) >= 2
         ):
@@ -902,7 +1151,10 @@ def generar_semana(fecha, descartar_manuales=False):
                 for emp in equipo
                 if (
                     emp.id in fijos
-                    and dias[fijos[emp.id]] >= emp.fecha_ingreso
+                    and (
+                        emp.fecha_ingreso is None
+                        or dias[fijos[emp.id]] >= emp.fecha_ingreso
+                    )
                     and fijos[emp.id] not in bloqueos.get(emp.id, {})
                 )
             }
@@ -999,6 +1251,208 @@ def generar_semana(fecha, descartar_manuales=False):
                         descartar_manuales=descartar_manuales,
                         festivo_cuenta_como_descanso=True,
                     )
+        if es_turno_tecnico and franja.hora_inicio == time(23):
+            ids_madrugada_asignados = asignaciones_tecnicos.get(
+                franja.id, set()
+            )
+            for fecha_dia in dias:
+                if Turno.objects.filter(
+                    empleado__activo=True,
+                    empleado__rol_id=franja.rol_id,
+                    fecha=fecha_dia,
+                    descanso=False,
+                    novedad='',
+                    inicio=time(23),
+                    fin=time(6),
+                ).exists():
+                    continue
+                turnos_candidatos = list(
+                    Turno.objects.filter(
+                        empleado__activo=True,
+                        empleado__rol_id=franja.rol_id,
+                        fecha=fecha_dia,
+                        novedad='',
+                        manual=False,
+                    ).exclude(
+                        franja=franja,
+                    ).select_related('empleado', 'franja')
+                )
+                candidatos_relevo = []
+                for turno in turnos_candidatos:
+                    if (
+                        not turno.franja_id
+                        or turno.empleado_id in ids_madrugada_asignados
+                    ):
+                        continue
+                    if (
+                        turno.empleado.fecha_ingreso
+                        and fecha_dia < turno.empleado.fecha_ingreso
+                    ):
+                        continue
+                    descanso_anterior = Turno.objects.filter(
+                        empleado=turno.empleado,
+                        fecha=fecha_dia - timedelta(days=1),
+                        descanso=True,
+                        novedad='',
+                    ).first()
+                    descanso_original = None
+                    if not descanso_anterior:
+                        descanso_original = Turno.objects.filter(
+                            empleado=turno.empleado,
+                            fecha__range=(dias[0], dias[6]),
+                            descanso=True,
+                            novedad='',
+                            manual=False,
+                        ).exclude(
+                            fecha=fecha_dia - timedelta(days=1),
+                        ).order_by('fecha').first()
+                        if not descanso_original:
+                            continue
+                        if not descanso_original.franja_id:
+                            continue
+                        turno_anterior = Turno.objects.filter(
+                            empleado=turno.empleado,
+                            fecha=fecha_dia - timedelta(days=1),
+                            descanso=False,
+                            novedad='',
+                            manual=False,
+                        ).select_related('franja').first()
+                        if (
+                            not turno_anterior
+                            or not turno_anterior.franja_id
+                            or Turno.objects.filter(
+                                franja=turno_anterior.franja,
+                                fecha=turno_anterior.fecha,
+                                descanso=False,
+                                novedad='',
+                                inicio__isnull=False,
+                            ).count() <= turno_anterior.franja.minimo_personas
+                        ):
+                            continue
+                        descanso_anterior = turno_anterior
+
+                    fin_bloque = min(fecha_dia + timedelta(days=5), dias[6])
+                    turnos_bloque = list(Turno.objects.filter(
+                        empleado=turno.empleado,
+                        fecha__range=(fecha_dia, fin_bloque),
+                    ).select_related('franja').order_by('fecha'))
+                    if len(turnos_bloque) != (fin_bloque - fecha_dia).days + 1:
+                        continue
+                    if any(
+                        turno_bloque.manual or turno_bloque.novedad
+                        for turno_bloque in turnos_bloque
+                    ):
+                        continue
+                    cobertura_segura = True
+                    for turno_bloque in turnos_bloque:
+                        if (
+                            turno_bloque.descanso
+                            or not turno_bloque.franja_id
+                            or turno_bloque.franja_id == franja.id
+                        ):
+                            continue
+                        cobertura = Turno.objects.filter(
+                            franja=turno_bloque.franja,
+                            fecha=turno_bloque.fecha,
+                            descanso=False,
+                            novedad='',
+                            inicio__isnull=False,
+                        ).count()
+                        if cobertura <= turno_bloque.franja.minimo_personas:
+                            cobertura_segura = False
+                            break
+                    if not cobertura_segura:
+                        continue
+                    if fecha_dia + timedelta(days=6) <= dias[6]:
+                        descanso_ciclo = Turno.objects.filter(
+                            empleado=turno.empleado,
+                            fecha=fecha_dia + timedelta(days=6),
+                        ).first()
+                        if (
+                            not descanso_ciclo
+                            or descanso_ciclo.manual
+                            or descanso_ciclo.novedad
+                        ):
+                            continue
+                    candidatos_relevo.append((
+                        turno,
+                        descanso_anterior,
+                        descanso_original,
+                    ))
+                if not candidatos_relevo:
+                    continue
+
+                historial_madrugada = {}
+                for empleado_id, fecha_turno in Turno.objects.filter(
+                    empleado_id__in=[
+                        turno[0].empleado_id for turno in candidatos_relevo
+                    ],
+                    inicio=time(23),
+                    fin=time(6),
+                    fecha__lt=fecha_dia,
+                    descanso=False,
+                    novedad='',
+                ).order_by('-fecha').values_list('empleado_id', 'fecha'):
+                    historial_madrugada.setdefault(empleado_id, fecha_turno)
+                candidatos_relevo.sort(key=lambda turno: (
+                    historial_madrugada.get(
+                        turno[0].empleado_id, date.min
+                    ),
+                    turno[0].empleado_id,
+                ))
+                relevo, descanso_anterior, descanso_original = (
+                    candidatos_relevo[0]
+                )
+                relevos_madrugada.append((relevo.empleado_id, fecha_dia))
+                fin_bloque = min(fecha_dia + timedelta(days=5), dias[6])
+                turnos_bloque = list(Turno.objects.filter(
+                    empleado=relevo.empleado,
+                    fecha__range=(fecha_dia, fin_bloque),
+                ).order_by('fecha'))
+                if (
+                    descanso_original
+                    and descanso_original.fecha != fecha_dia
+                    and descanso_original.fecha != fecha_dia - timedelta(days=1)
+                ):
+                    franja_original = descanso_original.franja
+                    descanso_original.descanso = False
+                    descanso_original.inicio = franja_original.hora_inicio
+                    descanso_original.fin = (
+                        datetime.combine(
+                            descanso_original.fecha,
+                            franja_original.hora_inicio,
+                        )
+                        + timedelta(hours=franja_original.horas_turno)
+                    ).time()
+                    descanso_original.save(update_fields=[
+                        'descanso', 'inicio', 'fin',
+                    ])
+                if descanso_anterior:
+                    descanso_anterior.descanso = True
+                    descanso_anterior.inicio = None
+                    descanso_anterior.fin = None
+                    descanso_anterior.save(update_fields=[
+                        'descanso', 'inicio', 'fin',
+                    ])
+                for turno_bloque in turnos_bloque:
+                    turno_bloque.descanso = False
+                    turno_bloque.inicio = time(23)
+                    turno_bloque.fin = time(6)
+                    turno_bloque.remoto = False
+                    turno_bloque.save(update_fields=[
+                        'descanso', 'inicio', 'fin', 'remoto',
+                    ])
+                descanso_ciclo = Turno.objects.filter(
+                    empleado=relevo.empleado,
+                    fecha=fecha_dia + timedelta(days=6),
+                ).first()
+                if descanso_ciclo and not descanso_ciclo.manual:
+                    descanso_ciclo.descanso = True
+                    descanso_ciclo.inicio = None
+                    descanso_ciclo.fin = None
+                    descanso_ciclo.save(update_fields=[
+                        'descanso', 'inicio', 'fin',
+                    ])
         # 4) Revisar la cobertura de la franja, día por día
         for d in range(7):
             if (
@@ -1006,15 +1460,23 @@ def generar_semana(fecha, descartar_manuales=False):
                 and dias[d] in FESTIVOS_COLOMBIA_2026
             ):
                 continue
-            trabajan = Turno.objects.filter(
-                empleado__activo=True,
-                franja=franja,
-                fecha=dias[d],
-                descanso=False,
-                novedad='',
-                inicio__isnull=False,
-                fin__isnull=False,
-            ).count()
+            filtro_trabajo = {
+                'empleado__activo': True,
+                'fecha': dias[d],
+                'descanso': False,
+                'novedad': '',
+                'inicio__isnull': False,
+                'fin__isnull': False,
+            }
+            if es_turno_tecnico and franja.hora_inicio == time(23):
+                filtro_trabajo.update({
+                    'empleado__rol_id': franja.rol_id,
+                    'inicio': time(23),
+                    'fin': time(6),
+                })
+            else:
+                filtro_trabajo['franja'] = franja
+            trabajan = Turno.objects.filter(**filtro_trabajo).count()
             if trabajan < franja.minimo_personas:
                 texto = (f"{etiqueta}: el {NOMBRES_DIA[d]} hay {trabajan} "
                          f"y se necesitan {franja.minimo_personas}.")
@@ -1068,6 +1530,24 @@ def generar_semana(fecha, descartar_manuales=False):
                         turno.franja, fecha_novedad, tipo_novedad
                     ),
                 )
+
+    for empleado_id, fecha_inicio in relevos_madrugada:
+        turno_anterior = Turno.objects.filter(
+            empleado_id=empleado_id,
+            fecha=fecha_inicio - timedelta(days=1),
+        ).first()
+        if (
+            turno_anterior
+            and not turno_anterior.descanso
+            and not turno_anterior.manual
+            and not turno_anterior.novedad
+        ):
+            turno_anterior.descanso = True
+            turno_anterior.inicio = None
+            turno_anterior.fin = None
+            turno_anterior.save(update_fields=[
+                'descanso', 'inicio', 'fin',
+            ])
 
     return avisos
 
