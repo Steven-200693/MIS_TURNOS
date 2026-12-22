@@ -2338,6 +2338,61 @@ class RotacionTecnicosSinFranjaTests(TestCase):
             cupos,
         )
 
+    def test_nueva_franja_tecnica_aparece_y_recibe_cupos(self):
+        admin = User.objects.create_user(
+            username='admin-franja-extra', password='password', is_staff=True
+        )
+        self.client.force_login(admin)
+        franja_extra = Franja.objects.create(
+            rol=self.rol,
+            nombre='Apoyo',
+            hora_inicio='09:00',
+        )
+        cupos = {
+            self.manana.id: 2,
+            self.tarde.id: 1,
+            self.noche.id: 2,
+            self.madrugada.id: 1,
+            franja_extra.id: 1,
+        }
+
+        semana = self.client.get(
+            '/api/semana/',
+            {'fecha': self.lunes.isoformat()},
+        ).json()
+        distribucion = semana['distribucion_tecnicos']
+        self.assertIn(
+            franja_extra.id,
+            {franja['id'] for franja in distribucion['franjas']},
+        )
+
+        respuesta = self.client.post(
+            '/api/tecnicos/distribucion/',
+            data={
+                'fecha': self.lunes.isoformat(),
+                'distribucion': [
+                    {'franja_id': franja_id, 'cantidad': cantidad}
+                    for franja_id, cantidad in cupos.items()
+                ],
+            },
+            content_type='application/json',
+        )
+
+        self.assertEqual(respuesta.status_code, 200, respuesta.content)
+        self.assertEqual(
+            AsignacionSemanal.objects.filter(lunes=self.lunes).count(),
+            5,
+        )
+        generar_semana(self.lunes)
+        tecnicos_asignados = Turno.objects.filter(
+            empleado__in=self.tecnicos,
+            fecha__range=(self.lunes, self.lunes + timedelta(days=6)),
+            franja=franja_extra,
+            descanso=False,
+            novedad='',
+        ).values_list('empleado_id', flat=True).distinct()
+        self.assertEqual(tecnicos_asignados.count(), cupos[franja_extra.id])
+
     def test_tecnico_de_noche_trabaja_desde_el_lunes_y_descansa_el_domingo(self):
         cupos = {
             self.manana.id: 2,

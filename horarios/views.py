@@ -1066,11 +1066,17 @@ def api_distribucion_tecnicos_guardar(request):
 
     lunes = lunes_de(fecha)
     franjas, tecnicos, _, _, _ = distribucion_tecnicos_semana(lunes)
-    if len(franjas) != 4 or {
+    horas_requeridas = {'06:00', '13:00', '16:00', '23:00'}
+    if not horas_requeridas.issubset({
         franja.hora_inicio.strftime('%H:%M') for franja in franjas
-    } != {'06:00', '13:00', '16:00', '23:00'}:
+    }):
         return JsonResponse(
-            {'error': 'Se requieren las franjas técnicas de 06:00, 13:00, 16:00 y 23:00.'},
+            {
+                'error': (
+                    'Se requieren las franjas técnicas base de 06:00, 13:00, '
+                    '16:00 y 23:00.'
+                )
+            },
             status=400,
         )
 
@@ -1093,7 +1099,7 @@ def api_distribucion_tecnicos_guardar(request):
 
     if set(cantidades) != ids_validos:
         return JsonResponse(
-            {'error': 'Debes indicar un cupo para cada una de las cuatro franjas.'},
+            {'error': 'Debes indicar un cupo para cada franja técnica.'},
             status=400,
         )
     if sum(cantidades.values()) != len(tecnicos):

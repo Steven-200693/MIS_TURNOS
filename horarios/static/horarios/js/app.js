@@ -439,12 +439,12 @@ async function exportarPartesPeriodo() {
   }
 }
 
-function actualizarResumenDistribucion(totalEsperado) {
+function actualizarResumenDistribucion(totalEsperado, cantidadFranjas) {
   if (!$distribucionTecnicos) return;
   const inputs = [...$distribucionTecnicos.querySelectorAll('input[data-franja-id]')];
   const cantidades = inputs.map(input => Number(input.value));
   const suma = cantidades.reduce((total, cantidad) => total + cantidad, 0);
-  const valida = inputs.every(input =>
+  const valida = inputs.length === cantidadFranjas && inputs.every(input =>
     Number.isInteger(Number(input.value))
     && Number(input.value) >= Number(input.min)
   ) && suma === totalEsperado;
@@ -452,14 +452,15 @@ function actualizarResumenDistribucion(totalEsperado) {
     `Cupos seleccionados: ${suma} de ${totalEsperado} técnicos sin franja`;
   $distribucionResumen.className =
     `text-sm font-medium ${valida ? 'text-green-700' : 'text-red-700'}`;
-  $btnGuardarDistribucion.disabled = !valida || inputs.length !== 4;
-  return valida && inputs.length === 4;
+  $btnGuardarDistribucion.disabled = !valida;
+  return valida;
 }
 
 function pintarDistribucionTecnicos(distribucion) {
   if (!$distribucionTecnicos || !$distribucionResumen || !$btnGuardarDistribucion) return;
   $distribucionTecnicos.replaceChildren();
   const franjas = distribucion.franjas || [];
+  const cantidadFranjas = franjas.length;
   franjas.forEach(franja => {
     const etiqueta = el('label', 'block text-sm font-medium mb-1',
       `${franja.nombre} (${franja.hora_inicio})`);
@@ -473,12 +474,15 @@ function pintarDistribucionTecnicos(distribucion) {
     entrada.dataset.franjaId = String(franja.id);
     entrada.className = 'w-full border border-slate-300 rounded px-3 py-2';
     entrada.addEventListener('input', () =>
-      actualizarResumenDistribucion(distribucion.total));
+      actualizarResumenDistribucion(distribucion.total, cantidadFranjas));
     const campo = el('div', 'p-3 bg-slate-50 rounded');
     campo.append(etiqueta, entrada);
     $distribucionTecnicos.appendChild(campo);
   });
-  const cuposValidos = actualizarResumenDistribucion(distribucion.total);
+  const cuposValidos = actualizarResumenDistribucion(
+    distribucion.total,
+    cantidadFranjas,
+  );
   if (distribucion.invalida && !cuposValidos) {
     $distribucionResumen.textContent =
       'La configuración anterior no coincide con el personal actual. Ajusta los cupos y guárdalos nuevamente.';
@@ -1196,7 +1200,10 @@ if ($btnGuardarDistribucion) {
       );
     } catch (error) {
       mostrarError('No se pudieron guardar los cupos: ' + error.message);
-      actualizarResumenDistribucion(datosSemana.distribucion_tecnicos.total);
+      actualizarResumenDistribucion(
+        datosSemana.distribucion_tecnicos.total,
+        datosSemana.distribucion_tecnicos.franjas.length,
+      );
     } finally {
       $btnGuardarDistribucion.textContent = textoOriginal;
     }

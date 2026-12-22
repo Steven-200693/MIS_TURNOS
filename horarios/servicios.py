@@ -839,7 +839,6 @@ def distribucion_tecnicos_semana(lunes):
     franjas = list(
         Franja.objects.filter(
             Q(rol__nombre__iexact='Tecnico') | Q(rol__nombre__iexact='Técnico'),
-            hora_inicio__in=(time(6), time(13), time(16), time(23)),
         ).select_related('rol').order_by('hora_inicio')
     )
     empleados = list(
@@ -850,9 +849,9 @@ def distribucion_tecnicos_semana(lunes):
         ).order_by('id')
     )
     horas_requeridas = {time(6), time(13), time(16), time(23)}
-    if len(franjas) != len(horas_requeridas) or {
-        franja.hora_inicio for franja in franjas
-    } != horas_requeridas:
+    if not horas_requeridas.issubset(
+        {franja.hora_inicio for franja in franjas}
+    ):
         return franjas, empleados, {}, False, True
 
     franja_noche = next(franja for franja in franjas if franja.hora_inicio == time(16))
@@ -1105,7 +1104,8 @@ def generar_semana(fecha, descartar_manuales=False):
     if franjas_tecnicas_faltantes:
         avisos.append(
             'No se aplicó la distribución de técnicos sin franja: verifica que '
-            'existan las cuatro franjas, que los cupos sumen el total actual y '
+            'existan las franjas técnicas base de 06:00, 13:00, 16:00 y 23:00, '
+            'que los cupos sumen el total actual y '
             'que Noche y Madrugada tengan personal suficiente para alternar '
             'descansos 6x1.'
         )
